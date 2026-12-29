@@ -100,6 +100,35 @@ pub fn together(session: &Session, file: &Path, cx: &App) -> bool {
     home.or(own) == super::place::owner(file).or(own)
 }
 
+pub fn bring(
+    path: PathBuf,
+    cx: &mut Context<Session>,
+    then: impl FnOnce(&mut Session, PathBuf, &mut Context<Session>) + 'static,
+) {
+    let name = super::place::name(&path);
+    let fetched = match super::place::split(&path) {
+        None => Task::ready(Ok(path)),
+        Some((key, raw)) => match source(&key, raw, cx) {
+            Ok((project, file)) => fetch(key, Path::new(&project), &file, u64::MAX, cx),
+            Err(reason) => Task::ready(Err(reason)),
+        },
+    };
+    let progress = store::begin_progress(format!("attaching {name}"), cx);
+    cx.spawn(async move |session, cx| {
+        let brought = fetched.await;
+        cx.update(|cx| store::finish_progress(progress, cx));
+        let _ = session.update(cx, |session, cx| match brought {
+            Ok(file) => then(session, file, cx),
+            Err(reason) => {
+                let store = store::store(cx).read(cx);
+                let workspace = store.shower_of(&session.id).map(|state| state.id.clone()).unwrap_or_default();
+                actions::alert(&workspace, &format!("{name} was not attached"), reason, cx)
+            }
+        });
+    })
+    .detach();
+}
+
 pub fn upload(key: Key, project: &str, folder: &str, files: Vec<PathBuf>, workspace: &str, cx: &mut App) {
     let Some(uplink) = super::uplink(cx) else { return };
     for file in files {

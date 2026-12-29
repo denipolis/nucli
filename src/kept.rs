@@ -46,7 +46,8 @@ pub fn write(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 pub fn lasting(path: PathBuf) -> PathBuf {
-    let passing = path.components().any(|part| part.as_os_str() == "TemporaryItems");
+    let passing = path.components().any(|part| part.as_os_str() == "TemporaryItems")
+        || path.starts_with(crate::paths::cache_dir().join("remote"));
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
     let Some(name) = name.filter(|_| passing && path.is_file()) else { return path };
     let target = fresh(&name);

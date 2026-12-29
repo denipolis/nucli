@@ -155,6 +155,18 @@ pub fn paste(view: &WorkspaceView, source: (&Path, &str), root: &Path, folder: &
     }
 }
 
+pub fn carry(view: &WorkspaceView, path: &Path, root: &Path, folder: &str, cut: bool, cx: &mut App) {
+    let known = view.state(cx).and_then(|state| super::files::within(&state.projects, path));
+    let Some((base, from)) = known.filter(|(_, from)| !from.is_empty()) else { return };
+    let inside = folder == from || folder.strip_prefix(&from).is_some_and(|rest| rest.starts_with('/'));
+    let stays = cut && from.rsplit_once('/').map_or("", |(parent, _)| parent) == folder;
+    if base == root && (inside || stays) {
+        return;
+    }
+    let cut = cut && super::place::owner(&base) == super::place::owner(root);
+    paste(view, (&base, &from), root, folder, cut, cx);
+}
+
 fn accepted(workspace: String, key: Key, request: Request, cx: &mut App) -> Task<bool> {
     let Some(uplink) = super::uplink(cx) else { return Task::ready(false) };
     let answered = uplink.update(cx, |uplink, _| uplink.ask(key, request));

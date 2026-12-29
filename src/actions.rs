@@ -351,6 +351,12 @@ pub fn open_folder(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> PathBuf {
+    if crate::uplink::place::is_away(&path) {
+        let reason =
+            "Open it as a project on its computer first. Projects that are open there open here with Open Project….";
+        alert(&view.workspace.clone(), "A folder of another computer does not open here", reason.into(), cx);
+        return PathBuf::new();
+    }
     if remote(view, cx) {
         let reason = "This window shows a workspace of another computer. Open the folder in a workspace of this computer, or a project of that computer with Open Project….";
         alert(&view.workspace.clone(), "A folder of this computer does not open here", reason.into(), cx);

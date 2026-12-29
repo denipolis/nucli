@@ -1000,7 +1000,7 @@ impl Render for TextInput {
             .overflow_hidden()
             .when(!self.multiline, |this| {
                 this.on_drop(cx.listener(|input, drag: &crate::file_ops::DraggedPath, _, cx| {
-                    input.insert(&drag.path.to_string_lossy(), cx)
+                    input.insert(&crate::paths::text(&drag.path), cx)
                 }))
                 .on_drop(cx.listener(|input, paths: &gpui::ExternalPaths, _, cx| {
                     let text: Vec<String> =

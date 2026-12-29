@@ -292,6 +292,21 @@ impl FilesPanel {
         });
     }
 
+    fn take(&mut self, path: &Path, folder: String, cut: bool, cx: &mut Context<Self>) {
+        if !self.remote && !crate::uplink::place::is_away(path) {
+            return self.drop(vec![path.to_path_buf()], folder, cut, cx);
+        }
+        let (root, path) = (self.root.clone(), path.to_path_buf());
+        in_window(&self.workspace, cx, move |view, _, cx| {
+            crate::uplink::remote_actions::carry(view, &path, &root, &folder, cut, cx)
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.rows.iter().map(|row| row.path.clone()).collect()
+    }
+
     fn unfold(&mut self, path: &str, cx: &mut Context<Self>) {
         let (workspace, root) = (self.workspace.clone(), self.root.clone());
         let parents = path.match_indices('/').map(|(at, _)| path[..at].to_string());
@@ -384,9 +399,9 @@ impl Render for FilesPanel {
                         let (click, menu_row) = (row.clone(), row.clone());
                         let folder = if row.is_dir { row.path.clone() } else { parent(&row.path) };
                         let (drop_folder, external_folder) = (folder.clone(), folder);
-                        let dragged = DraggedPath { path: panel.root.join(&row.path), title: row.name.clone() };
+                        let path = panel.root.join(&row.path);
+                        let dragged = DraggedPath { path, title: row.name.clone(), folder: row.is_dir };
                         let selection = theme.selection;
-                        let local = !panel.remote;
                         let target = row.is_dir;
                         let born = panel.unfolded.as_ref().filter(|(folder, _)| row.path.starts_with(folder.as_str()));
                         motion::born(div(), born.map(|(_, born)| *born), motion::BASE, px(0.0))
@@ -400,11 +415,9 @@ impl Render for FilesPanel {
                             .pr(px(8.0))
                             .text_color(text)
                             .hover(|style| style.bg(theme.hover))
-                            .when(target && local, |this| {
-                                this.drag_over::<DraggedPath>(move |style, _, _, _| style.bg(selection))
-                            })
                             .when(target, |this| {
-                                this.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(selection))
+                                this.drag_over::<DraggedPath>(move |style, _, _, _| style.bg(selection))
+                                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(selection))
                             })
                             .child(
                                 div()
@@ -416,17 +429,12 @@ impl Render for FilesPanel {
                             .when_some(right, |this, (label, color)| {
                                 this.child(div().flex_none().text_color(color).child(label))
                             })
-                            .when(local, |this| {
-                                this.on_drag(dragged, |drag: &DraggedPath, _, _, cx| {
-                                    cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
-                                })
-                                .on_drop(cx.listener(
-                                    move |panel, drag: &DraggedPath, window, cx| {
-                                        let cut = !window.modifiers().alt;
-                                        panel.drop(vec![drag.path.clone()], drop_folder.clone(), cut, cx);
-                                    },
-                                ))
+                            .on_drag(dragged, |drag: &DraggedPath, _, _, cx| {
+                                cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
                             })
+                            .on_drop(cx.listener(move |panel, drag: &DraggedPath, window, cx| {
+                                panel.take(&drag.path, drop_folder.clone(), !window.modifiers().alt, cx);
+                            }))
                             .on_drop(cx.listener(move |panel, paths: &ExternalPaths, _, cx| {
                                 panel.drop(paths.paths().to_vec(), external_folder.clone(), false, cx);
                             }))
@@ -458,11 +466,9 @@ impl Render for FilesPanel {
         )
         .size_full()
         .track_scroll(&self.scroll)
-        .when(!self.remote, |this| {
-            this.on_drop(cx.listener(|panel, drag: &DraggedPath, window, cx| {
-                panel.drop(vec![drag.path.clone()], String::new(), !window.modifiers().alt, cx);
-            }))
-        })
+        .on_drop(cx.listener(|panel, drag: &DraggedPath, window, cx| {
+            panel.take(&drag.path, String::new(), !window.modifiers().alt, cx);
+        }))
         .on_drop(cx.listener(|panel, paths: &ExternalPaths, _, cx| {
             panel.drop(paths.paths().to_vec(), String::new(), false, cx);
         }))

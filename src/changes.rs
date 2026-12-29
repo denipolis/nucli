@@ -351,13 +351,12 @@ impl ChangesPanel {
             });
         };
         let hover_group = group.clone();
-        let dragged = crate::file_ops::DraggedPath { path: self.root.join(&change.path), title: name.clone() };
+        let path = self.root.join(&change.path);
+        let dragged = crate::file_ops::DraggedPath { path, title: name.clone(), folder: false };
         div()
             .id(SharedString::from(format!("change-row-{id}")))
-            .when(!self.backend.is_remote(), |this| {
-                this.on_drag(dragged, |drag: &crate::file_ops::DraggedPath, _, _, cx| {
-                    cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
-                })
+            .on_drag(dragged, |drag: &crate::file_ops::DraggedPath, _, _, cx| {
+                cx.new(|_| crate::sidebar::DragPreview(drag.title.clone()))
             })
             .group(group)
             .flex()

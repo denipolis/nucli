@@ -728,6 +728,11 @@ impl Session {
     }
 
     pub(crate) fn type_project_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if !crate::uplink::files::together(self, path, cx) {
+            return crate::uplink::files::bring(path.to_path_buf(), cx, |session, file, cx| {
+                session.type_paths(&[file], cx)
+            });
+        }
         self.paste_text(&format!("{} ", crate::agents::quote(&crate::paths::text(path))), cx);
     }
 
@@ -817,8 +822,7 @@ impl Session {
                 session.type_project_file(&drag.path, cx)
             }))
             .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, _, cx| {
-                let path = session.project.join(crate::file_view::spec_parts(&drag.file).0);
-                session.type_project_file(&path, cx)
+                session.type_project_file(&drag.path(), cx)
             }))
             .child(TerminalElement { session: cx.entity(), focused })
     }

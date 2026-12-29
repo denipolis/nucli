@@ -13,6 +13,7 @@ use crate::window::WorkspaceView;
 pub struct DraggedPath {
     pub path: PathBuf,
     pub title: String,
+    pub folder: bool,
 }
 
 #[derive(Default)]

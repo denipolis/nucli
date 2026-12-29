@@ -1211,13 +1211,17 @@ impl Session {
     }
 
     fn attach_project_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let together = crate::uplink::files::together(self, &path, cx);
         match self.remote {
-            Some(_) => self.mention(&shell_word(std::path::Path::new(&crate::paths::text(&path))), window, cx),
-            None => self.attach(vec![path], cx),
+            Some(_) if together => {
+                self.mention(&shell_word(std::path::Path::new(&crate::paths::text(&path))), window, cx)
+            }
+            None if together => self.attach(vec![path], cx),
+            _ => crate::uplink::files::bring(path, cx, |session, file, cx| session.attach(vec![file], cx)),
         }
     }
 
-    fn detach(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+    pub(crate) fn detach(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         self.chat.attachments.retain(|attached| attached != path);
         let composer = self.composer(cx);
         composer.update(cx, |composer, cx| {
@@ -5513,8 +5517,7 @@ pub fn render(session: &mut Session, window: &mut Window, cx: &mut Context<Sessi
                     session.attach_project_file(drag.path.clone(), window, cx)
                 }))
                 .on_drop(cx.listener(|session, drag: &crate::file_view::DraggedFile, window, cx| {
-                    let path = session.project.join(crate::file_view::spec_parts(&drag.file).0);
-                    session.attach_project_file(path, window, cx)
+                    session.attach_project_file(drag.path(), window, cx)
                 }))
                 .absolute()
                 .top_0()

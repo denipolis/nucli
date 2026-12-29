@@ -633,15 +633,13 @@ impl Render for WorkspaceView {
                 let path = event.drag(cx).path.clone();
                 drag_out(event.bounds, event.event.position, &path, window, cx);
             }))
-            .on_drag_move(cx.listener(
-                |view, event: &gpui::DragMoveEvent<crate::file_view::DraggedFile>, window, cx| {
-                    let (file, commit) = crate::file_view::spec_parts(&event.drag(cx).file);
-                    if let (Some(project), None) = (view.current_project_path(cx), commit) {
-                        let path = project.join(file);
-                        drag_out(event.bounds, event.event.position, &path, window, cx);
-                    }
-                },
-            ))
+            .on_drag_move(cx.listener(|_, event: &gpui::DragMoveEvent<crate::file_view::DraggedFile>, window, cx| {
+                let drag = event.drag(cx);
+                if crate::file_view::spec_parts(&drag.file).1.is_none() {
+                    let path = drag.path();
+                    drag_out(event.bounds, event.event.position, &path, window, cx);
+                }
+            }))
             .on_drag_move(cx.listener(|view, _: &gpui::DragMoveEvent<crate::docks_view::DraggedView>, _, cx| {
                 if !view.view_drag {
                     view.view_drag = true;
@@ -754,7 +752,8 @@ fn drag_out(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !bounds.contains(&position) && crate::drag_out::start(path, cx) {
+    let away = crate::uplink::place::is_away(path);
+    if !away && !bounds.contains(&position) && crate::drag_out::start(path, cx) {
         cx.stop_active_drag(window);
     }
 }

@@ -41,8 +41,19 @@ pub struct Spot {
 
 #[derive(Clone)]
 pub struct DraggedFile {
+    pub project: PathBuf,
     pub file: String,
     pub title: String,
+}
+
+impl DraggedFile {
+    pub fn path(&self) -> PathBuf {
+        let file = spec_parts(&self.file).0;
+        match crate::uplink::place::split(&self.project) {
+            Some((key, raw)) => crate::uplink::place::path(&key, &Path::new(raw).join(file).to_string_lossy()),
+            None => self.project.join(file),
+        }
+    }
 }
 
 const COMMIT_MARK: &str = "@@";
@@ -1301,7 +1312,7 @@ fn tab_strip(
             Some(commit) => format!("{name} @ {}", &commit[..commit.len().min(7)]),
             None => name,
         };
-        let dragged = DraggedFile { file: file.clone(), title: label.clone() };
+        let dragged = DraggedFile { project: project.to_path_buf(), file: file.clone(), title: label.clone() };
         let accent = theme.accent;
         strip = strip.child(
             list.item(
@@ -1713,6 +1724,10 @@ fn open_dropped(
     let group = group.to_string();
     change_project(view, window, cx, |project| project.focused_group = Some(group));
     for path in paths {
+        if crate::uplink::place::is_away(path) && !path.starts_with(project) {
+            open_path(view, path, None, window, cx);
+            continue;
+        }
         if path.is_dir() {
             crate::actions::open_folder(view, path.clone(), window, cx);
             continue;
@@ -1759,8 +1774,9 @@ fn group_view(
                 change_project(view, window, cx, |project| project.focused_group = Some(id));
             }
         }))
-        .on_drop(cx.listener(move |view, drag: &crate::file_ops::DraggedPath, window, cx| {
-            open_dropped(view, &open_project, &open_group, std::slice::from_ref(&drag.path), window, cx)
+        .on_drop(cx.listener(move |view, drag: &crate::file_ops::DraggedPath, window, cx| match drag.folder {
+            true => drop(crate::actions::open_folder(view, drag.path.clone(), window, cx)),
+            false => open_dropped(view, &open_project, &open_group, std::slice::from_ref(&drag.path), window, cx),
         }))
         .on_drop(cx.listener(move |view, paths: &gpui::ExternalPaths, window, cx| {
             open_dropped(view, &external_project, &external_group, paths.paths(), window, cx)

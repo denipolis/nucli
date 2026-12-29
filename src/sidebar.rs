@@ -890,7 +890,7 @@ pub fn render(
                         }))
                         .drag_over::<crate::file_ops::DraggedPath>(move |style, _, _, _| style.bg(selection))
                         .on_drop(cx.listener(|view, drag: &crate::file_ops::DraggedPath, window, cx| {
-                            if drag.path.is_dir() {
+                            if drag.folder {
                                 crate::actions::open_folder(view, drag.path.clone(), window, cx);
                             }
                         })),
