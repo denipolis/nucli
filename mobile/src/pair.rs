@@ -5,6 +5,7 @@ use nucli_core::spinner;
 use nucli_core::theme::Theme;
 
 use crate::home::Home;
+use crate::link::Check;
 use crate::{scanner, ui};
 
 impl Home {
@@ -30,7 +31,7 @@ impl Home {
         let mut status = div().flex().flex_col().gap(px(10.0)).px(px(16.0)).py(px(16.0));
         if link.joining {
             let waiting = match &link.check {
-                Some((name, sas)) => div()
+                Some(Check { name, sas, same }) => div()
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -41,7 +42,12 @@ impl Home {
                             .text_size(ui::small())
                             .text_color(theme.faint)
                             .child("If the numbers are not the same, cancel."),
-                    ),
+                    )
+                    .children(same.as_ref().map(|_| {
+                        ui::primary("pair-same", icons::CHECK, "Same number", theme).on_click(
+                            cx.listener(|home, _, _, cx| home.link.update(cx, |link, cx| link.confirm_same(cx))),
+                        )
+                    })),
                 None => {
                     div().flex().gap(px(8.0)).text_color(theme.accent).child(spinner::spinner()).child("Connecting")
                 }

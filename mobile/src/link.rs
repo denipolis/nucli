@@ -52,6 +52,12 @@ struct Dialing {
     error: Option<String>,
 }
 
+pub struct Check {
+    pub name: String,
+    pub sas: String,
+    pub same: Option<Sender<bool>>,
+}
+
 pub struct Link {
     pub posts: Vec<Post>,
     pub(crate) shared: Arc<Shared>,
@@ -73,7 +79,7 @@ pub struct Link {
     pub joining: bool,
     pub note: Option<String>,
     pub added: Option<String>,
-    pub check: Option<(String, String)>,
+    pub check: Option<Check>,
     pub paired: Option<Key>,
     pub opened: Option<(Key, String)>,
     pub not_opened: Option<String>,
@@ -234,6 +240,13 @@ impl Link {
         match found.map(|nearby| nearby.key) {
             Some(key) => self.connect(key, cx),
             None => self.join(vec![address.to_string()], None, None, cx),
+        }
+    }
+
+    pub fn confirm_same(&mut self, cx: &mut Context<Self>) {
+        if let Some(same) = self.check.as_mut().and_then(|check| check.same.take()) {
+            let _ = same.send(true);
+            cx.notify();
         }
     }
 
@@ -771,12 +784,13 @@ impl Link {
                     self.chunk(id, data);
                 }
             }
-            NetEvent::Confirm { name, sas } => {
+            NetEvent::Confirm { name, sas, same } => {
                 if self.joining {
-                    self.check = Some((name.chars().take(64).collect(), sas));
+                    self.check = Some(Check { name: devices::one_line(&name), sas, same });
                 }
             }
             NetEvent::Input(..)
+            | NetEvent::Older
             | NetEvent::PairingFailed { .. }
             | NetEvent::Approve { .. }
             | NetEvent::Declined { .. } => {

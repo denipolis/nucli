@@ -7,7 +7,7 @@ use gpui::{
     Subscription, Window, div, px,
 };
 
-use super::devices::{Access, Device, Lost};
+use super::devices::{Access, Device, Lost, one_line};
 use super::network::{Role, phone};
 use super::protocol::Hello;
 use super::wire::Key;
@@ -35,8 +35,8 @@ pub struct Dialog {
 
 pub enum Step {
     Connect,
-    Asked { key: Key, name: String, sas: String, joins: bool, answer: Sender<Option<Access>> },
-    Waiting { key: Option<Key>, name: String, sas: Option<String> },
+    Asked { key: Key, name: String, sas: String, joins: bool, answer: Sender<Option<Access>>, allowed: bool },
+    Waiting { key: Option<Key>, name: String, sas: Option<String>, same: Option<Sender<bool>> },
     Permissions { key: Key, name: String },
     Role { key: Key, name: String, os: String, role: Role, chosen: bool },
     Joining { name: String },
@@ -66,11 +66,8 @@ impl Step {
     }
 }
 
+const OLDER: &str = "A device with an older Nucli asked to connect. Update Nucli there, or use the code shown here.";
 const STEPS: [&str; 3] = ["connect", "confirm", "role"];
-
-fn short(name: &str) -> String {
-    name.chars().take(64).collect()
-}
 
 fn window_of(workspace: &str, cx: &App) -> Option<gpui::WindowHandle<WorkspaceView>> {
     store::store(cx).read(cx).windows.get(workspace).copied()
@@ -211,7 +208,7 @@ impl Uplink {
     }
 
     fn connect_known(&mut self, key: Key, name: String, addresses: Vec<String>, cx: &mut Context<Self>) {
-        self.set_step(Step::Waiting { key: Some(key), name, sas: None }, cx);
+        self.set_step(Step::Waiting { key: Some(key), name, sas: None, same: None }, cx);
         net::join(addresses, None, Some(key), Access::View, settings::get(cx).uplink.port, &self.shared);
     }
 
@@ -241,7 +238,7 @@ impl Uplink {
             if let Some(key) = invite.key {
                 addresses.extend(self.nearby_addresses(&key));
             }
-            self.set_step(Step::Waiting { key: invite.key, name, sas: None }, cx);
+            self.set_step(Step::Waiting { key: invite.key, name, sas: None, same: None }, cx);
             net::join(
                 addresses,
                 Some(invite.code),
@@ -264,13 +261,16 @@ impl Uplink {
             self.connect_nearby(key, cx);
             return;
         }
-        self.set_step(Step::Waiting { key: None, name: text.to_string(), sas: None }, cx);
+        self.set_step(Step::Waiting { key: None, name: text.to_string(), sas: None, same: None }, cx);
         net::join(vec![text.to_string()], None, None, Access::View, settings::get(cx).uplink.port, &self.shared);
     }
 
-    pub fn allow(&mut self) {
-        if let Some(Step::Asked { answer, .. }) = self.dialog.as_ref().map(|dialog| &dialog.step) {
+    pub fn allow(&mut self, cx: &mut Context<Self>) {
+        if let Some(Step::Asked { answer, allowed, .. }) = self.dialog.as_mut().map(|dialog| &mut dialog.step)
+            && !std::mem::replace(allowed, true)
+        {
             let _ = answer.send(Some(Access::View));
+            cx.notify();
         }
     }
 
@@ -321,7 +321,7 @@ impl Uplink {
         self.open_dialog(&workspace, false, cx);
         let invites = self.roster.invites(&hello, invites);
         let joins = !hello.sign.is_empty() && invites == Ok(false);
-        self.set_step(Step::Asked { key, name: short(&hello.name), sas, joins, answer }, cx);
+        self.set_step(Step::Asked { key, name: one_line(&hello.name), sas, joins, answer, allowed: false }, cx);
         if let Some(handle) = window_of(&workspace, cx) {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -329,10 +329,33 @@ impl Uplink {
         }
     }
 
-    pub(super) fn confirmed(&mut self, name: String, shown: String, cx: &mut Context<Self>) {
-        if let Some(Step::Waiting { name: waiting, sas, .. }) = self.dialog.as_mut().map(|dialog| &mut dialog.step) {
-            *waiting = short(&name);
-            *sas = Some(shown);
+    pub(super) fn confirmed(
+        &mut self,
+        name: String,
+        shown: String,
+        answer: Option<Sender<bool>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Step::Waiting { name: waiting, sas, same, .. }) =
+            self.dialog.as_mut().map(|dialog| &mut dialog.step)
+        {
+            (*waiting, *sas, *same) = (one_line(&name), Some(shown), answer);
+            cx.notify();
+        }
+    }
+
+    pub fn confirm_same(&mut self, cx: &mut Context<Self>) {
+        if let Some(Step::Waiting { same, .. }) = self.dialog.as_mut().map(|dialog| &mut dialog.step)
+            && let Some(same) = same.take()
+        {
+            let _ = same.send(true);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn older_asked(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.dialog.as_mut().filter(|dialog| matches!(dialog.step, Step::Connect)) {
+            dialog.error = Some(OLDER.into());
             cx.notify();
         }
     }
@@ -349,7 +372,7 @@ impl Uplink {
             return;
         }
         if dialog.opened {
-            self.fail(format!("{} stopped connecting.", short(&name)), cx);
+            self.fail(format!("{} stopped connecting.", one_line(&name)), cx);
         } else {
             self.close_dialog(cx);
         }
@@ -627,7 +650,7 @@ fn hidden(theme: &Theme) -> AnyElement {
     div().text_color(theme.faint).child(text).into_any_element()
 }
 
-fn asked(name: &str, sas: &str, joins: bool, theme: &Theme) -> Vec<AnyElement> {
+fn asked(name: &str, sas: &str, joins: bool, allowed: bool, theme: &Theme) -> Vec<AnyElement> {
     let after = format!("This computer then joins the network of {name}, and {name} chooses what it does there.");
     vec![
         heading(
@@ -644,26 +667,26 @@ fn asked(name: &str, sas: &str, joins: bool, theme: &Theme) -> Vec<AnyElement> {
             .when(joins, |this| this.child(div().pt(px(8.0)).text_color(theme.text).child(after)))
             .into_any_element(),
     ]
+    .into_iter()
+    .chain(allowed.then(|| still(format!("Now confirm the number on {name}"), theme)))
+    .collect()
 }
 
-fn waiting(name: &str, sas: Option<&str>, theme: &Theme) -> Vec<AnyElement> {
+fn waiting(name: &str, sas: Option<&str>, asks: bool, theme: &Theme) -> Vec<AnyElement> {
+    let about = match asks {
+        true => format!("{name} asks whether to allow this computer. Does it show the same number?"),
+        false => format!("{name} asks whether to allow this computer. Check that it shows the same number."),
+    };
     vec![
-        heading(
-            1,
-            format!("Waiting for {name}"),
-            format!("{name} asks whether to allow this computer. Check that it shows the same number."),
-            theme,
-        )
-        .into_any_element(),
+        heading(1, format!("Waiting for {name}"), about, theme).into_any_element(),
         number(sas, theme).into_any_element(),
-        div()
-            .flex()
-            .gap(px(8.0))
-            .text_color(theme.muted)
-            .child(spinner(theme))
-            .child("waiting for an answer")
-            .into_any_element(),
+        still("waiting for an answer".into(), theme),
     ]
+}
+
+fn still(text: String, theme: &Theme) -> AnyElement {
+    let line = div().flex().gap(px(8.0)).text_color(theme.muted);
+    line.child(spinner(theme)).child(text).into_any_element()
 }
 
 fn choice(
@@ -807,16 +830,21 @@ fn actions(step: &Step, theme: &Theme) -> Div {
     let row = div().flex().flex_none().items_center().gap(px(8.0));
     match step {
         Step::Connect => row.child(close(format!("{} close", icons::CLOSE))),
-        Step::Waiting { .. } => row.child(close(format!("{} cancel", icons::CLOSE))),
-        Step::Asked { .. } => row
+        Step::Waiting { same, .. } => {
+            row.child(close(format!("{} cancel", icons::CLOSE))).children(same.as_ref().map(|_| {
+                primary("pairing-same", format!("{} same number", icons::CHECK), theme)
+                    .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.confirm_same(cx)))
+            }))
+        }
+        Step::Asked { allowed, .. } => row
             .child(
                 button("pairing-deny", format!("{} deny", icons::CROSS), theme)
                     .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.deny(cx))),
             )
-            .child(
+            .children((!allowed).then(|| {
                 primary("pairing-allow", format!("{} allow", icons::CHECK), theme)
-                    .on_click(|_, _, cx| with_uplink(cx, |uplink, _| uplink.allow())),
-            ),
+                    .on_click(|_, _, cx| with_uplink(cx, |uplink, cx| uplink.allow(cx)))
+            })),
         Step::Joining { .. } => row.child(close(format!("{} close", icons::CLOSE))),
         Step::Permissions { .. } | Step::Role { .. } | Step::Joined { .. } => row.child(
             primary("pairing-done", format!("{} done", icons::CHECK), theme)
@@ -841,8 +869,8 @@ pub fn render(view: &mut WorkspaceView, window: &Window, cx: &App) -> Option<Any
     let theme = ui::theme(cx);
     let mut body = match &dialog.step {
         Step::Connect => connect(dialog, uplink, cx, &theme),
-        Step::Asked { name, sas, joins, .. } => asked(name, sas, *joins, &theme),
-        Step::Waiting { name, sas, .. } => waiting(name, sas.as_deref(), &theme),
+        Step::Asked { name, sas, joins, allowed, .. } => asked(name, sas, *joins, *allowed, &theme),
+        Step::Waiting { name, sas, same, .. } => waiting(name, sas.as_deref(), same.is_some(), &theme),
         Step::Permissions { key, name } => permissions(*key, name, uplink.device(key), &theme),
         Step::Role { name, os, role, .. } => role_steps(name, os, *role, &theme),
         Step::Joining { name } => joining(name, &theme),

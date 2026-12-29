@@ -19,6 +19,7 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 const PING: Duration = Duration::from_secs(15);
 const FAST_PING: Duration = Duration::from_secs(1);
 const APPROVAL: Duration = Duration::from_secs(120);
+const PAUSE: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(2) };
 const SILENCE: Duration = Duration::from_secs(45);
 const FAST_SILENCE: Duration = Duration::from_secs(4);
 const DIAL: Duration = Duration::from_secs(4);
@@ -27,6 +28,8 @@ const PIECE: usize = 1048576;
 const HANDSHAKES: usize = 16;
 pub const PAIRING_TIME: Duration = Duration::from_secs(300);
 pub const PAIRING_ATTEMPTS: u32 = 3;
+const SILENT: &str =
+    "The other device did not answer. It may be busy, or run an older Nucli: then update it, or use the code it shows.";
 
 pub enum NetEvent {
     Connected(Connection),
@@ -39,7 +42,8 @@ pub enum NetEvent {
     PairingFailed { attempts: u32, ended: bool },
     Approve { key: Key, hello: Hello, sas: String, invites: bool, answer: std::sync::mpsc::Sender<Option<Access>> },
     Declined { key: Key, name: String },
-    Confirm { name: String, sas: String },
+    Confirm { name: String, sas: String, same: Option<Sender<bool>> },
+    Older,
     JoinFailed(String),
     Nearby(Nearby),
     Gone(String),
@@ -566,6 +570,7 @@ fn incoming(mut stream: TcpStream, address: SocketAddr, shared: &Arc<Shared>) {
             }
             Ok(Mode::Pair) => host_pairing(stream, address, watchdog, &shared),
             Ok(Mode::Request) => host_request(stream, address, watchdog, &shared),
+            Ok(Mode::Older) => shared.post(NetEvent::Older),
             Err(_) => {}
         }
     });
@@ -587,14 +592,36 @@ fn arrived_excluded(stream: &TcpStream, shared: &Shared) -> bool {
         .any(|interface| interface.ip() == ip && excluded.contains(&interface.name))
 }
 
-fn exchange_hello(channel: Channel, ours: &Hello) -> io::Result<(Key, Hello, wire::Reader, wire::Writer)> {
-    let remote = channel.remote;
+struct Met {
+    key: Key,
+    hello: Hello,
+    hash: Vec<u8>,
+    reader: wire::Reader,
+    writer: wire::Writer,
+}
+
+fn exchange_hello(channel: Channel, ours: &Hello) -> io::Result<Met> {
+    let (key, hash) = (channel.remote, channel.hash.clone());
     channel.stream.set_read_timeout(Some(APPROVAL))?;
     let (mut reader, mut writer) = channel.split()?;
     writer.write(&protocol::message(&Message::Hello(ours.clone())))?;
     match protocol::decode(&reader.read()?) {
-        Some(Frame::Message(Message::Hello(hello))) => Ok((remote, hello, reader, writer)),
+        Some(Frame::Message(Message::Hello(hello))) => Ok(Met { key, hello, hash, reader, writer }),
         _ => Err(io::Error::other("unexpected pairing reply")),
+    }
+}
+
+struct Asking(Arc<Shared>);
+
+impl Asking {
+    fn start(shared: &Arc<Shared>) -> Option<Asking> {
+        (!shared.asking.swap(true, Ordering::AcqRel)).then(|| Asking(shared.clone()))
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.asking.store(false, Ordering::Release);
     }
 }
 
@@ -616,10 +643,9 @@ fn host_pairing(stream: TcpStream, address: SocketAddr, watchdog: Sender<()>, sh
         if !current(shared) {
             return Err(io::Error::other("pairing ended"));
         }
-        let sas = channel.sas.clone();
-        exchange_hello(channel, &shared.hello()).map(|exchanged| (sas, exchanged))
+        exchange_hello(channel, &shared.hello())
     });
-    let (sas, (key, hello, reader, writer)) = match result {
+    let Met { key, hello, hash, reader, writer } = match result {
         Ok(paired) => paired,
         Err(error) => {
             let Ok(mut pairing) = shared.pairing.lock() else { return };
@@ -639,7 +665,8 @@ fn host_pairing(stream: TcpStream, address: SocketAddr, watchdog: Sender<()>, sh
         }
     };
     drop(watchdog);
-    let Some(verdict) = ask(key, &hello, sas, reader, true, shared) else {
+    let sas = wire::comparison(&hash);
+    let Some(verdict) = Asking::start(shared).map(|_asking| ask(key, &hello, sas, reader, true, shared)) else {
         if let Ok(mut pairing) = shared.pairing.lock()
             && let Some(current) = pairing.as_mut().filter(|current| current.code == code)
         {
@@ -661,11 +688,14 @@ fn host_request(stream: TcpStream, address: SocketAddr, watchdog: Sender<()>, sh
         return;
     }
     let Ok(channel) = wire::accept(stream, &shared.identity, Mode::Request, |_| true) else { return };
-    let sas = channel.sas.clone();
-    let Ok((key, hello, reader, writer)) = exchange_hello(channel, &shared.hello()) else { return };
+    let Ok(Met { key, hello, hash, mut reader, mut writer }) = exchange_hello(channel, &shared.hello()) else { return };
+    let Some(_asking) = Asking::start(shared) else { return };
+    let Ok(sas) = wire::draw(&mut reader, &mut writer, &hash, false) else { return std::thread::sleep(PAUSE) };
     drop(watchdog);
-    if let Some(verdict) = ask(key, &hello, sas, reader, false, shared) {
-        settle(verdict, key, hello, writer, address, false, shared);
+    let verdict = ask(key, &hello, sas, reader, false, shared);
+    settle(verdict, key, hello, writer, address, false, shared);
+    if verdict.is_none() {
+        std::thread::sleep(PAUSE);
     }
 }
 
@@ -676,20 +706,33 @@ fn ask(
     mut reader: wire::Reader,
     invites: bool,
     shared: &Shared,
-) -> Option<Option<Access>> {
-    if shared.asking.swap(true, Ordering::AcqRel) {
-        return None;
-    }
+) -> Option<Access> {
     let (answer, answered) = channel();
     let withdrawn = answer.clone();
+    let (agree, agreed) = channel();
     std::thread::spawn(move || {
-        let _ = reader.read();
+        if approved(&mut reader) {
+            let _ = agree.send(());
+            let _ = reader.read();
+        }
         let _ = withdrawn.send(None);
     });
     shared.post(NetEvent::Approve { key, hello: hello.clone(), sas, invites, answer });
-    let verdict = answered.recv_timeout(APPROVAL).ok().flatten();
-    shared.asking.store(false, Ordering::Release);
-    Some(verdict)
+    let access = answered.recv_timeout(APPROVAL).ok().flatten()?;
+    let start = Instant::now();
+    while !invites {
+        match agreed.recv_timeout(Duration::from_millis(100)) {
+            Ok(()) => break,
+            Err(RecvTimeoutError::Timeout) if start.elapsed() < APPROVAL && answered.try_recv().is_err() => {}
+            Err(_) => return None,
+        }
+    }
+    Some(access)
+}
+
+fn approved(reader: &mut wire::Reader) -> bool {
+    let frame = reader.read().ok().and_then(|frame| protocol::decode(&frame));
+    matches!(frame, Some(Frame::Message(Message::Approved)))
 }
 
 fn settle(
@@ -818,24 +861,42 @@ pub fn join(
             let watchdog = watchdog(&stream, HANDSHAKE)?;
             let channel = match &code {
                 Some(code) => wire::join(stream, &shared.identity, code)?,
-                None => wire::connect(stream, &shared.identity, Mode::Request, expected.as_ref()).map_err(|_| {
-                    io::Error::other("The other device did not answer. It may be busy with another device.")
-                })?,
+                None => wire::connect(stream, &shared.identity, Mode::Request, expected.as_ref())
+                    .map_err(|_| io::Error::other(SILENT))?,
             };
-            let sas = channel.sas.clone();
-            let (key, hello, mut reader, _writer) = exchange_hello(channel, &shared.hello()).map_err(|_| {
+            let refused = |_| {
                 io::Error::other(match code {
                     Some(_) => "The code did not match, or pairing ended on the other device.",
-                    None => "The other device did not answer. It may be busy with another device.",
+                    None => SILENT,
                 })
-            })?;
+            };
+            let Met { key, hello, hash, mut reader, mut writer } =
+                exchange_hello(channel, &shared.hello()).map_err(refused)?;
             if expected.is_some_and(|expected| expected != key) {
                 return Err(io::Error::other("A different device answered at this address."));
             }
+            let sas = match code {
+                Some(_) => wire::comparison(&hash),
+                None => wire::draw(&mut reader, &mut writer, &hash, true).map_err(refused)?,
+            };
             drop(watchdog);
-            shared.post(NetEvent::Confirm { name: hello.name.clone(), sas });
-            match reader.read().ok().and_then(|frame| protocol::decode(&frame)) {
-                Some(Frame::Message(Message::Approved)) => Ok((key, hello, socket)),
+            let (same, confirmed) = std::sync::mpsc::channel();
+            shared.post(NetEvent::Confirm { name: hello.name.clone(), sas, same: code.is_none().then_some(same) });
+            let agreed = Arc::new(AtomicBool::new(code.is_some()));
+            let agrees = agreed.clone();
+            std::thread::spawn(move || {
+                if confirmed.recv_timeout(APPROVAL) == Ok(true) {
+                    agrees.store(true, Ordering::Release);
+                    let _ = writer.write(&protocol::message(&Message::Approved));
+                }
+            });
+            let allowed = approved(&mut reader);
+            let _ = reader.stream.shutdown(std::net::Shutdown::Both);
+            match agreed.load(Ordering::Acquire) {
+                true if allowed => Ok((key, hello, socket)),
+                false if allowed => {
+                    Err(io::Error::other("Nobody confirmed the number on this device, so nothing was connected."))
+                }
                 _ => Err(io::Error::other(format!("{} did not allow this device.", hello.name))),
             }
         });
@@ -1393,8 +1454,8 @@ mod tests {
         let code = host.pairing.lock().unwrap().as_ref().unwrap().code.clone();
         join(vec![address.clone()], Some(code), Some(host.identity.public), Access::Control, port, &guest);
         let NetEvent::Approve { sas, answer, .. } = next(&mut host_events) else { panic!("host not asked") };
-        let NetEvent::Confirm { sas: shown, .. } = next(&mut guest_events) else { panic!("guest not told") };
-        assert_eq!(sas, shown);
+        let NetEvent::Confirm { sas: shown, same, .. } = next(&mut guest_events) else { panic!("guest not told") };
+        assert!(sas == shown && same.is_none());
         answer.send(Some(Access::View)).unwrap();
         let NetEvent::Paired { key, hello, access, .. } = next(&mut host_events) else { panic!("host not paired") };
         assert_eq!((key, hello.name.as_str(), access), (guest.identity.public, "guest", Access::View));
@@ -1455,10 +1516,66 @@ mod tests {
 
         join(vec![address], None, Some(host.identity.public), Access::View, port, &guest);
         let NetEvent::Approve { answer, .. } = next(&mut host_events) else { panic!("host not asked again") };
-        assert!(matches!(next(&mut guest_events), NetEvent::Confirm { .. }));
+        let NetEvent::Confirm { same: Some(same), .. } = next(&mut guest_events) else { panic!("guest not asked") };
         answer.send(Some(Access::View)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(host_events.try_recv().is_err() && guest_events.try_recv().is_err());
+        same.send(true).unwrap();
         assert!(matches!(next(&mut host_events), NetEvent::Paired { key, .. } if key == guest.identity.public));
         assert!(matches!(next(&mut guest_events), NetEvent::Paired { key, .. } if key == host.identity.public));
+    }
+
+    #[test]
+    fn both_sides_have_to_confirm_the_number() {
+        for (allows, agrees) in [(true, false), (false, true)] {
+            let (host, mut host_events) = node("host");
+            let (guest, mut guest_events) = node("guest");
+            let server = serve(&host);
+            let address = format!("127.0.0.1:{}", server.port);
+            join(vec![address], None, Some(host.identity.public), Access::View, server.port, &guest);
+            let NetEvent::Approve { answer, .. } = next(&mut host_events) else { panic!("host not asked") };
+            let NetEvent::Confirm { same: Some(same), .. } = next(&mut guest_events) else { panic!("guest not asked") };
+            answer.send(allows.then_some(Access::Control)).unwrap();
+            if agrees {
+                let _ = same.send(true);
+            } else {
+                std::thread::sleep(Duration::from_millis(150));
+                guest.cancel_join();
+            }
+            assert!(matches!(next(&mut guest_events), NetEvent::JoinFailed(_)));
+            assert!(matches!(next(&mut host_events), NetEvent::Declined { .. }));
+        }
+    }
+
+    #[test]
+    fn a_host_that_goes_ahead_alone_connects_nothing() {
+        let (guest, mut guest_events) = node("guest");
+        let host = Identity::generate();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let key = host.public;
+        let hosting = std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            wire::read_preamble(&mut stream).unwrap();
+            let channel = wire::accept(stream, &host, Mode::Request, |_| true).unwrap();
+            let Met { hash, mut reader, mut writer, .. } = exchange_hello(channel, &Hello::default()).unwrap();
+            wire::draw(&mut reader, &mut writer, &hash, false).unwrap();
+            writer.write(&protocol::message(&Message::Approved)).unwrap();
+            let _ = reader.read();
+        });
+        join(vec![address.to_string()], None, Some(key), Access::View, address.port(), &guest);
+        let NetEvent::Confirm { same: Some(_same), .. } = next(&mut guest_events) else { panic!("guest not asked") };
+        assert!(matches!(next(&mut guest_events), NetEvent::JoinFailed(_)));
+        hosting.join().unwrap();
+    }
+
+    #[test]
+    fn an_older_device_without_a_code_is_told_about() {
+        let (host, mut host_events) = node("host");
+        let server = serve(&host);
+        let mut older = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+        io::Write::write_all(&mut older, &wire::preamble(Mode::Older)).unwrap();
+        assert!(matches!(next(&mut host_events), NetEvent::Older));
     }
 
     #[test]

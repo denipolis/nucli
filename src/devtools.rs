@@ -35,7 +35,8 @@ fn uplink(line: &str, cx: &mut App) {
                 uplink.connect_nearby(key, cx);
             }
         }
-        "allow" => uplink.allow(),
+        "allow" => uplink.allow(cx),
+        "same" => uplink.confirm_same(cx),
         "deny" => uplink.deny(cx),
         "close" => uplink.close_dialog(cx),
         "access" => {

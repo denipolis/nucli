@@ -2,6 +2,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
+use ring::digest::{self, SHA256};
 use snow::{Builder, HandshakeState, StatelessTransportState};
 use spake2::{Ed25519Group, Identity as SpakeIdentity, Password, Spake2};
 
@@ -11,6 +12,7 @@ pub const VERSION: u8 = 1;
 const MAGIC: &[u8; 7] = b"NUCLIUP";
 const SESSION: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const PAIRING: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
+const NUMBER: &[u8] = b"nucli-uplink-number";
 const JOINER: &[u8] = b"nucli-uplink-joiner";
 const HOST: &[u8] = b"nucli-uplink-host";
 const MAX_FRAME: usize = 65535;
@@ -25,6 +27,7 @@ pub enum Mode {
     Session,
     Pair,
     Request,
+    Older,
 }
 
 pub struct Identity {
@@ -58,7 +61,8 @@ pub(crate) fn preamble(mode: Mode) -> [u8; 9] {
     bytes[8] = match mode {
         Mode::Session => 0,
         Mode::Pair => 1,
-        Mode::Request => 2,
+        Mode::Older => 2,
+        Mode::Request => 3,
     };
     bytes
 }
@@ -75,7 +79,8 @@ pub fn read_preamble(stream: &mut TcpStream) -> io::Result<Mode> {
     match bytes[8] {
         0 => Ok(Mode::Session),
         1 => Ok(Mode::Pair),
-        2 => Ok(Mode::Request),
+        2 => Ok(Mode::Older),
+        3 => Ok(Mode::Request),
         _ => Err(failed("unknown connection mode")),
     }
 }
@@ -114,9 +119,9 @@ fn remote_key(noise: &HandshakeState) -> io::Result<Key> {
 }
 
 fn finish(stream: TcpStream, noise: HandshakeState, remote: Key) -> io::Result<Channel> {
-    let sas = comparison(noise.get_handshake_hash());
+    let hash = noise.get_handshake_hash().to_vec();
     let transport = noise.into_stateless_transport_mode().map_err(failed)?;
-    Ok(Channel { stream, transport: Arc::new(transport), remote, sas })
+    Ok(Channel { stream, transport: Arc::new(transport), remote, hash })
 }
 
 pub fn comparison(hash: &[u8]) -> String {
@@ -128,7 +133,7 @@ pub struct Channel {
     pub stream: TcpStream,
     transport: Arc<StatelessTransportState>,
     pub remote: Key,
-    pub sas: String,
+    pub hash: Vec<u8>,
 }
 
 impl Channel {
@@ -223,6 +228,34 @@ impl Writer {
         self.stream.write_all(&out)?;
         self.stream.flush()
     }
+}
+
+fn sealed(parts: &[&[u8]]) -> digest::Digest {
+    let mut context = digest::Context::new(&SHA256);
+    context.update(NUMBER);
+    parts.iter().for_each(|part| context.update(part));
+    context.finish()
+}
+
+pub fn draw(reader: &mut Reader, writer: &mut Writer, hash: &[u8], asks: bool) -> io::Result<String> {
+    let mut own = Key::default();
+    getrandom::fill(&mut own).map_err(failed)?;
+    let part = |bytes: Vec<u8>| key(&bytes).ok_or_else(|| failed("unexpected pairing number"));
+    let (asking, asked) = if asks {
+        let promise = reader.read()?;
+        writer.write(&own)?;
+        let theirs = part(reader.read()?)?;
+        if sealed(&[&theirs]).as_ref() != promise {
+            return Err(failed("the other device changed its number"));
+        }
+        (own, theirs)
+    } else {
+        writer.write(sealed(&[&own]).as_ref())?;
+        let theirs = part(reader.read()?)?;
+        writer.write(&own)?;
+        (theirs, own)
+    };
+    Ok(comparison(sealed(&[hash, &asking, &asked]).as_ref()))
 }
 
 pub fn connect(mut stream: TcpStream, identity: &Identity, mode: Mode, expected: Option<&Key>) -> io::Result<Channel> {
@@ -492,7 +525,15 @@ mod tests {
         let channel = connect(client, &alice, Mode::Request, None).unwrap();
         let accepted = accepting.join().unwrap().unwrap();
         assert_eq!((channel.remote, accepted.remote), (bob_public, alice_public));
-        assert_eq!(channel.sas, accepted.sas);
+        assert_eq!(channel.hash, accepted.hash);
+        let hash = channel.hash.clone();
+        let ((mut reader, mut writer), (mut host_reader, mut host_writer)) =
+            (channel.split().unwrap(), accepted.split().unwrap());
+        let same = hash.clone();
+        let hosting = std::thread::spawn(move || draw(&mut host_reader, &mut host_writer, &same, false));
+        let shown = draw(&mut reader, &mut writer, &hash, true).unwrap();
+        assert_eq!(hosting.join().unwrap().unwrap(), shown);
+        assert_eq!(shown.len(), 7);
 
         let (client, server) = pair();
         let accepting = std::thread::spawn(move || {
@@ -502,6 +543,29 @@ mod tests {
         });
         let _ = connect(client, &Identity::generate(), Mode::Request, None);
         assert!(accepting.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn a_number_cannot_change_after_it_was_promised() {
+        for honest in [true, false] {
+            let (client, server) = pair();
+            let accepting = std::thread::spawn(move || {
+                let mut server = server;
+                read_preamble(&mut server)?;
+                accept(server, &Identity::generate(), Mode::Request, |_| true)
+            });
+            let channel = connect(client, &Identity::generate(), Mode::Request, None).unwrap();
+            let (mut host_reader, mut host_writer) = accepting.join().unwrap().unwrap().split().unwrap();
+            let hosting = std::thread::spawn(move || {
+                host_writer.write(sealed(&[&[1; 32]]).as_ref()).unwrap();
+                host_reader.read().unwrap();
+                host_writer.write(&[if honest { 1 } else { 2 }; 32]).unwrap();
+            });
+            let hash = channel.hash.clone();
+            let (mut reader, mut writer) = channel.split().unwrap();
+            assert_eq!(draw(&mut reader, &mut writer, &hash, true).is_ok(), honest);
+            hosting.join().unwrap();
+        }
     }
 
     #[test]
