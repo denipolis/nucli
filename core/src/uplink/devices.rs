@@ -102,6 +102,8 @@ struct DeviceFile {
     outs: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     met: Met,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    joining: Option<String>,
 }
 
 pub fn load(path: &Path, os: &str) -> (Identity, Roster) {
@@ -129,6 +131,7 @@ pub fn load(path: &Path, os: &str) -> (Identity, Roster) {
                     lost: stored.lost,
                     outs: stored.outs,
                     met: stored.met,
+                    joining: stored.joining,
                     ..Roster::new(signer, os)
                 };
                 if !stored.secret.is_empty() {
@@ -167,6 +170,7 @@ pub fn save(path: &Path, identity: &Identity, roster: &Roster) {
         former: roster.former.clone(),
         outs: roster.outs.clone(),
         met: roster.met.clone(),
+        joining: roster.joining.clone(),
     };
     if let Ok(json) = serde_json::to_string_pretty(&file)
         && let Err(error) = write_private(path, format!("{json}\n").as_bytes())
@@ -236,9 +240,11 @@ mod tests {
         assert_eq!(state.network.unwrap().gossip(), roster.network.as_ref().unwrap().gossip());
         roster.former = vec![Former { device: device.clone(), told: String::new() }];
         roster.left = roster.network.take();
+        roster.joining = Some(device.key.clone());
         save(&path, &identity, &roster);
         let (_, state) = load(&path, "macos");
         assert!(state.network.is_none() && state.left.is_some() && state.former[0].device == device);
+        assert_eq!(state.joining, roster.joining);
         assert_eq!(again.public, identity.public);
         assert_eq!(again.secret, identity.secret);
         #[cfg(unix)]
