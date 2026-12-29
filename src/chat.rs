@@ -1518,7 +1518,7 @@ impl Session {
             || !self.is_running()
             || self.is_offline()
             || self.chat.noted.is_empty() && self.chat.outgoing.is_empty()
-            || self.covered("")
+            || self.covered()
             || self.remote.is_some() && !crate::uplink::chat::arrived(self, now, cx)
         {
             return;

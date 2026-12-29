@@ -90,7 +90,7 @@ impl Session {
         }
         let empty = self.draft().is_none();
         let ready = !self.is_offline() && !self.typing.busy() && !self.holds_enter() && self.takes_text();
-        let free = answers || ready && empty && !self.covered(text);
+        let free = answers || ready && empty && !self.covered();
         let paste = free.then(|| Paste { answers, ..self.paste_message(images, text) });
         let (images, text) = (images.to_vec(), text.to_owned());
         let earlier = if answers { None } else { self.typing.last.take() };
@@ -134,9 +134,9 @@ impl Session {
         self.asked(&lines).is_some_and(|(top, last)| !shows(&lines[top..=last], typed))
     }
 
-    pub(crate) fn covered(&self, text: &str) -> bool {
+    pub(crate) fn covered(&self) -> bool {
         let own = self.chat.own_texts();
-        self.running_agent.is_some() && self.asks_over(text) && own.iter().all(|own| self.asks_over(own))
+        self.running_agent.is_some() && self.asks_over("") && own.iter().all(|own| self.asks_over(own))
     }
 
     fn may_enter(&self, text: &str, paste: &Paste) -> bool {
@@ -190,7 +190,7 @@ async fn deliver(
         None => loop {
             let free = this.update(cx, |session, cx| {
                 let ready = session.takes_text() || now_ms().saturating_sub(since) >= SILENT;
-                if !ready || session.is_offline() || session.holds_enter() || session.covered(&typed) {
+                if !ready || session.is_offline() || session.holds_enter() || session.covered() {
                     return None;
                 }
                 let (at, _) = aside.get_or_insert_with(|| (now_ms(), session.set_aside(&typed, cx)));

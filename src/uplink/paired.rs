@@ -2234,6 +2234,12 @@ fn a_message_waits_for_a_panel_of_the_agent_and_only_an_answer_goes_into_it(cx: 
     assert!(again.contains("Water the beds") && !again.contains('\r'), "{again:?}");
     draws(&input("Water the beds"), cx);
     assert_eq!(passes(cx), "\r");
+    draws(&panel, cx);
+    let quote = "It asked: Teach auto mode about your environment? 1. Yes, set it up 2. Not now. Enter to confirm";
+    pair.nucleus.update(cx, |session, cx| session.type_message(quote, cx));
+    assert_eq!(passes(cx), "");
+    draws(&input(""), cx);
+    assert!(wait("the quote", || Some(passes(cx)).filter(|typed| !typed.is_empty())).contains("It asked"));
 }
 
 #[gpui::test]
