@@ -1214,7 +1214,7 @@ pub fn switch_on(view: &mut WorkspaceView, on: bool, window: &mut Window, cx: &m
     } else if let Err(reason) = turn_on(&id, on, cx) {
         return crate::actions::alert(&id, "The Nucleus stays as it is", reason, cx);
     }
-    set_shown(view, true, window, cx);
+    go_to_chat(view, window, cx);
     if on {
         ensure(view, window, cx);
     }
