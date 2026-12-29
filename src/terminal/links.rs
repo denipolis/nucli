@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn classifies_targets() {
-        let dir = std::env::temp_dir().join("nucli-links-test");
+        let dir = std::env::temp_dir().join(format!("nucli-links-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.rs"), "x").unwrap();
         let cwd = dir.as_path();

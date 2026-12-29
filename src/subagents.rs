@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn reads_codex_children_by_their_agent_id() {
-        let home = std::env::temp_dir().join("nucli-subagents-codex");
+        let home = std::env::temp_dir().join(format!("nucli-subagents-codex-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let day = home.join("sessions/2026/01/02");
         std::fs::create_dir_all(&day).unwrap();

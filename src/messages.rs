@@ -2012,7 +2012,7 @@ mod tests {
 
     #[test]
     fn reads_the_history_a_codex_fork_inherits() {
-        let folder = std::env::temp_dir().join("nucli-codex-fork/sessions/2026/01/01");
+        let folder = std::env::temp_dir().join(format!("nucli-codex-fork-{}/sessions/2026/01/01", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let say = |ordinal: u64, text: &str| {
@@ -2097,7 +2097,7 @@ mod tests {
 
     #[test]
     fn follows_the_branch_pi_navigated_to() {
-        let path = std::env::temp_dir().join("nucli-pi-branch.jsonl");
+        let path = std::env::temp_dir().join(format!("nucli-pi-branch-{}.jsonl", std::process::id()));
         let line = |id: &str, parent: &str, text: &str| {
             format!(
                 "{{\"type\":\"message\",\"id\":\"{id}\",\"parentId\":{parent},\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"
@@ -2560,7 +2560,7 @@ mod tests {
 
     #[test]
     fn reads_whole_transcripts_as_they_grow() {
-        let path = std::env::temp_dir().join("nucli-messages-tail.jsonl");
+        let path = std::env::temp_dir().join(format!("nucli-messages-tail-{}.jsonl", std::process::id()));
         let user = |text: &str| format!(r#"{{"type":"user","message":{{"role":"user","content":"{text}"}}}}"#);
         let big = format!(
             r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"x","content":"{}"}}]}}}}"#,

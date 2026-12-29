@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn finds_the_log_of_a_process() {
-        let dir = std::env::temp_dir().join("nucli-antigravity-log");
+        let dir = std::env::temp_dir().join(format!("nucli-antigravity-log-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("log")).unwrap();
         let lines =
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn lists_saved_conversations() {
-        let dir = std::env::temp_dir().join("nucli-antigravity-history");
+        let dir = std::env::temp_dir().join(format!("nucli-antigravity-history-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("cache")).unwrap();
         let summary = |id: &str, title: &str| serde_json::json!({"summary": {"ID": id, "Title": title, "UpdatedAt": "2026-12-04T08:57:21.268585Z", "WorkspaceURIs": ["file:///cache/visualization-authoring", "file:///work/my%20app"]}});

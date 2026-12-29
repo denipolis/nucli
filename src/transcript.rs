@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn reads_only_new_lines() {
-        let path = std::env::temp_dir().join("nucli-transcript-tail.jsonl");
+        let path = std::env::temp_dir().join(format!("nucli-transcript-tail-{}.jsonl", std::process::id()));
         let usage =
             |tokens: u64| format!(r#"{{"type":"assistant","message":{{"usage":{{"input_tokens":{tokens}}}}}}}"#);
         std::fs::write(&path, format!("{}\n{}", usage(10), &usage(20)[..20])).unwrap();

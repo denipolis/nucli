@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -16,12 +18,25 @@ pub fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
+fn of_this_test(name: &'static str) -> &'static Path {
+    thread_local! {
+        static FOLDERS: RefCell<HashMap<&'static str, &'static Path>> = RefCell::default();
+    }
+    FOLDERS.with_borrow_mut(|folders| {
+        *folders.entry(name).or_insert_with(|| {
+            let folder = std::env::temp_dir().join("nucli-tests").join(uuid::Uuid::new_v4().to_string());
+            Box::leak(folder.join(name).into_boxed_path())
+        })
+    })
+}
+
 pub fn config_dir() -> &'static Path {
+    if cfg!(test) {
+        return of_this_test("config");
+    }
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        if cfg!(test) {
-            std::env::temp_dir().join(format!("nucli-test-config-{}", std::process::id()))
-        } else if cfg!(windows) {
+        if cfg!(windows) {
             dirs::config_dir().unwrap_or_else(home).join(app_name())
         } else {
             let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
@@ -31,22 +46,23 @@ pub fn config_dir() -> &'static Path {
 }
 
 pub fn data_dir() -> &'static Path {
+    if cfg!(test) {
+        return of_this_test("data");
+    }
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        if cfg!(test) {
-            return std::env::temp_dir().join(format!("nucli-test-data-{}", std::process::id()));
-        }
         let base = if cfg!(windows) { dirs::data_local_dir() } else { dirs::data_dir() };
         base.unwrap_or_else(home).join(folder_name())
     })
 }
 
 pub fn cache_dir() -> &'static Path {
+    if cfg!(test) {
+        return of_this_test("cache");
+    }
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        if cfg!(test) {
-            std::env::temp_dir().join("nucli-test-cache")
-        } else if cfg!(windows) {
+        if cfg!(windows) {
             data_dir().join("cache")
         } else {
             dirs::cache_dir().unwrap_or_else(home).join(folder_name())
@@ -133,6 +149,14 @@ mod tests {
         for folder in [config_dir(), data_dir(), cache_dir()] {
             assert!(folder.starts_with(std::env::temp_dir()), "{}", folder.display());
         }
+    }
+
+    #[test]
+    fn each_test_has_folders_of_its_own() {
+        let folders = || [config_dir(), data_dir(), cache_dir()];
+        let others = std::thread::spawn(folders).join().unwrap();
+        assert_eq!(folders(), folders());
+        assert!(folders().iter().all(|folder| !others.contains(folder)));
     }
 
     #[test]
