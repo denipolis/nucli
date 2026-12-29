@@ -867,7 +867,7 @@ pub fn described(
         failed: session.failed().is_some(),
         background: session.background,
         limited,
-        offline: session.out_of_reach(),
+        offline: session.is_offline(),
         worked: session.since.elapsed().unwrap_or_default(),
         countdown,
         finished: session.notice.as_ref().map(|(_, time)| *time),

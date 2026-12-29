@@ -155,7 +155,7 @@ pub(crate) fn agents(state: &Workspace, store: &Store, cx: &App) -> Vec<AgentRow
         .filter_map(|(id, depth)| {
             let session = store.session(&id)?.clone();
             let data = session.read(cx);
-            let away = data.out_of_reach();
+            let away = data.is_offline();
             let status = match data.activity {
                 Activity::Waiting | Activity::Working if away => Status::Offline,
                 Activity::Waiting => Status::Waiting,

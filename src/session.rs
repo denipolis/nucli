@@ -166,6 +166,14 @@ impl Remote {
         }
     }
 
+    pub fn off(&self) -> Option<&str> {
+        match (self.online, self.beyond) {
+            (false, _) => Some(&self.device),
+            (_, true) => Some(self.computer.as_deref().unwrap_or(&self.device)),
+            _ => None,
+        }
+    }
+
     pub fn place(&self, path: &Path) -> PathBuf {
         crate::uplink::place::path(&self.key, &self.scoped(&path.to_string_lossy()))
     }
@@ -690,11 +698,7 @@ impl Session {
     }
 
     pub fn is_offline(&self) -> bool {
-        self.remote.as_ref().is_some_and(|remote| !remote.online)
-    }
-
-    pub fn out_of_reach(&self) -> bool {
-        self.remote.as_ref().is_some_and(|remote| !remote.online || remote.beyond)
+        self.remote.as_ref().is_some_and(|remote| remote.off().is_some())
     }
 
     pub fn is_starting(&self) -> bool {

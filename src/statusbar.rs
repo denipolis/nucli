@@ -570,7 +570,7 @@ fn mirror_chips(
     theme: &Theme,
     cx: &Context<WorkspaceView>,
 ) -> Chips {
-    let offline = !remote.online || place.as_ref().is_some_and(|place| place.cut_off());
+    let offline = remote.off().is_some() || place.as_ref().is_some_and(|place| place.cut_off());
     let mut chips = Chips::new();
     if Chip::Uplink.shown(cx) && (place.is_some() || offline || !remote.control) {
         let key = remote.key;

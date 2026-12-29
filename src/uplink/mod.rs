@@ -1384,7 +1384,7 @@ impl Uplink {
                         device: device.clone(),
                         cut: remote.cut || !online && busy,
                         online,
-                        control: control && online,
+                        control: control && online && !remote.beyond,
                         project: project.clone().unwrap_or_else(|| remote.project.clone()),
                         ..remote.clone()
                     };
@@ -1806,7 +1806,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                     changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
                     panel: project.terminals.contains(id),
                     computer: elsewhere.map(|key| computer_named(&key, devices)),
-                    offline: session.out_of_reach(),
+                    offline: session.is_offline(),
                     cut: session.remote.as_ref().is_some_and(|remote| remote.cut),
                     ..remote_tab(store, session, &name, cx)
                 });

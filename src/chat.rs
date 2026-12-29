@@ -4207,7 +4207,8 @@ fn status(
         }
         (Some(_), _) => Some(("exited".into(), theme.red)),
         _ if session.is_offline() => {
-            session.remote.as_ref().map(|remote| (format!("{} is offline", remote.device), theme.faint))
+            let device = session.remote.as_ref().and_then(|remote| remote.off());
+            device.map(|device| (format!("{device} is offline"), theme.faint))
         }
         _ if session.remote.as_ref().is_some_and(|remote| !remote.control) => {
             Some(("view only: this device cannot type here".into(), theme.faint))
@@ -4335,8 +4336,8 @@ fn exited(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<Sessi
 const REASON_WIDTH: f32 = 560.0;
 
 pub(crate) fn invitation(session: &Session) -> String {
-    match session.remote.as_ref().filter(|remote| !remote.online) {
-        Some(remote) => format!("its messages show when {} is back", remote.device),
+    match session.remote.as_ref().and_then(|remote| remote.off()) {
+        Some(device) => format!("its messages show when {device} is back"),
         None => "what should it do?".into(),
     }
 }

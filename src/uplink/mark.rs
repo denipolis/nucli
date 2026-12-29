@@ -105,7 +105,7 @@ pub fn of_session(state: &Workspace, session: &Session, cx: &App) -> Option<Else
     let direct = state.host.is_none().then(|| remote.device.clone());
     let name = relayed.or(direct).filter(|name| !is_own(&remote.home(), name, cx))?;
     let project = project.map_or(Reach::Online, Reach::of);
-    let reach = if session.out_of_reach() { Reach::Offline } else { project };
+    let reach = if session.is_offline() { Reach::Offline } else { project };
     Some(Elsewhere { name, reach })
 }
 
