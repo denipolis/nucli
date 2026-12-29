@@ -176,12 +176,15 @@ pub fn choose_agent(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
         .into_iter()
         .map(|session| {
             let (glyph, title, home) = named(view, &session, cx);
+            let elsewhere =
+                view.state(cx).and_then(|state| crate::uplink::mark::of_session(state, session.read(cx), cx));
             let place = home.filter(|home| !home.is_scratch()).map(|home| home.display_name());
             let (project, editor) = (project.clone(), editor.clone());
             palette::Item::new(title, move |view, window, cx| {
                 hand(view, &session, (&project, &editor), window, cx);
             })
             .subtitle(place.unwrap_or_default())
+            .place(elsewhere)
             .glyph(glyph.0, Some(glyph.1))
         })
         .collect();

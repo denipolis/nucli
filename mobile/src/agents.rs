@@ -71,6 +71,7 @@ pub fn status(tab: &RemoteTab, theme: &Theme) -> (SharedString, Hsla) {
     } else {
         match group(tab) {
             Group::Failed => ("failed".into(), theme.red),
+            Group::Waiting | Group::Working | Group::Idle if tab.offline => ("offline".into(), theme.faint),
             Group::Waiting => ("asks you".into(), theme.orange),
             Group::Working if tab.retry().is_some() => (spinner::MARK.into(), theme.red),
             Group::Working => (spinner::MARK.into(), theme.accent),
@@ -88,7 +89,7 @@ pub fn project_name(catalog: &Catalog, path: &str) -> String {
         .find(|project| project.path == path)
         .filter(|project| !project.name.is_empty())
         .map(|project| match &project.computer {
-            Some(computer) => format!("{} on {computer}", project.name),
+            Some(computer) => format!("{} · {}", project.name, icons::on(computer, project.offline)),
             None => project.name.clone(),
         })
         .unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())
@@ -96,7 +97,7 @@ pub fn project_name(catalog: &Catalog, path: &str) -> String {
 
 pub fn place_name(catalog: &Catalog, tab: &RemoteTab) -> String {
     match (project_name(catalog, &tab.project), &tab.computer) {
-        (name, Some(computer)) if name.is_empty() => format!("on {computer}"),
+        (name, Some(computer)) if name.is_empty() => icons::on(computer, tab.offline),
         (name, _) => name,
     }
 }
@@ -142,7 +143,7 @@ impl Home {
             catalog.projects.iter().any(|project| project.path == tab.project && project.name.is_empty())
         });
         let held = tab.clone();
-        let idle = tab.idle.filter(|_| group(tab) == Group::Idle).and_then(ago);
+        let idle = tab.idle.filter(|_| group(tab) == Group::Idle && !tab.offline).and_then(ago);
         let id = SharedString::from(format!("tab:{}:{}", wire::encode_key(&key), tab.id));
         let row = ui::row(id.clone(), theme)
             .min_h(px(58.0))
@@ -246,7 +247,7 @@ impl Home {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let project = project_name(catalog, &tab.project);
+        let project = place_name(catalog, tab);
         if group(tab) == Group::Waiting
             && let Some(card) = self.waiting_card(key, tab, &project, theme, cx)
         {

@@ -133,6 +133,14 @@ pub fn secondary_click() -> String {
     if cfg!(target_os = "macos") { format!("{KEY_CMD}{CLICK}") } else { format!("ctrl {CLICK}") }
 }
 
+pub fn elsewhere(offline: bool) -> &'static str {
+    if offline { DISCONNECT } else { UPLINK }
+}
+
+pub fn on(computer: &str, offline: bool) -> String {
+    format!("{} {computer}", elsewhere(offline))
+}
+
 pub fn os(name: &str) -> &'static str {
     match name {
         "macos" => "\u{f0035}",

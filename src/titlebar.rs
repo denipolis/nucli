@@ -13,9 +13,10 @@ use crate::commands;
 use crate::motion::{self, Appear, Pose};
 use crate::session::{Activity, Kind, Session};
 use crate::settings;
-use crate::store::PROGRESS_DELAY;
+use crate::store::{PROGRESS_DELAY, Store, Workspace};
 use crate::ui;
 use crate::update::Phase;
+use crate::uplink::mark::{self, Elsewhere};
 use crate::window::WorkspaceView;
 use crate::{icons, spinner};
 
@@ -33,29 +34,31 @@ const ROW_TOP: f32 = 4.0;
 const NEST: f32 = 20.0;
 const MAX_NEST: usize = 3;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Status {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Status {
     Failed,
     Waiting,
     Retrying,
     Done,
     Working,
     Limited,
+    Offline,
     Idle,
 }
 
-struct AgentRow<S = Entity<Session>> {
-    status: Status,
+pub(crate) struct AgentRow<S = Entity<Session>> {
+    pub status: Status,
     session: S,
+    pub place: Option<Elsewhere>,
     project: String,
-    title: String,
+    pub title: String,
     depth: usize,
-    listed: bool,
+    pub listed: bool,
 }
 
-fn listed(status: Status, background: bool, idle_since: SystemTime, now: SystemTime) -> bool {
+fn listed(status: Status, held: bool, idle_since: SystemTime, now: SystemTime) -> bool {
     let idle = now.duration_since(idle_since).unwrap_or_default();
-    status != Status::Idle || background || idle <= IDLE_LISTED
+    !matches!(status, Status::Idle | Status::Offline) || held || idle <= IDLE_LISTED
 }
 
 fn arranged<S>(rows: Vec<AgentRow<S>>) -> Vec<AgentRow<S>> {
@@ -113,14 +116,13 @@ fn tree(branches: Vec<bool>, color: Hsla) -> impl IntoElement {
     canvas(measure, paint).absolute().top_0().left_0().size_full()
 }
 
-fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
-    let Some(state) = view.state(cx) else { return Vec::new() };
-    let store = view.store(cx);
+pub(crate) fn agents(state: &Workspace, store: &Store, cx: &App) -> Vec<AgentRow> {
     let mut ids: Vec<_> = state
         .all_projects()
         .flat_map(|project| project.tabs.iter().chain(&project.terminals).cloned())
         .chain(state.nucleus.tab.iter().cloned())
         .chain(state.nucleus.ideas.iter().filter_map(|idea| idea.fork.as_ref()?.tab.clone()))
+        .chain(state.nucleus.ideas.iter().filter_map(|idea| idea.tab.clone()))
         .collect();
     let mut seen = HashSet::new();
     ids.retain(|id| seen.insert(id.clone()));
@@ -153,13 +155,16 @@ fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
         .filter_map(|(id, depth)| {
             let session = store.session(&id)?.clone();
             let data = session.read(cx);
+            let away = data.out_of_reach();
             let status = match data.activity {
+                Activity::Waiting | Activity::Working if away => Status::Offline,
                 Activity::Waiting => Status::Waiting,
                 Activity::Working if data.retrying().is_some() => Status::Retrying,
                 Activity::Working => Status::Working,
                 Activity::Idle if data.failed().is_some() => Status::Failed,
                 Activity::Idle if data.limited_until().is_some() => Status::Limited,
                 Activity::Idle if data.attention => Status::Done,
+                Activity::Idle if away => Status::Offline,
                 Activity::Idle => Status::Idle,
             };
             let root = crate::subagents::root(&ids, &parents, &id);
@@ -180,8 +185,10 @@ fn agents(view: &WorkspaceView, cx: &App) -> Vec<AgentRow> {
             } else {
                 data.display_title()
             };
-            let listed = listed(status, data.background, data.idle_since, SystemTime::now());
-            Some(AgentRow { status, session, project, title, depth, listed })
+            let held = data.background || data.remote.as_ref().is_some_and(|remote| remote.cut);
+            let listed = listed(status, held, data.idle_since, SystemTime::now());
+            let place = mark::of_session(state, data, cx);
+            Some(AgentRow { status, session, place, project, title, depth, listed })
         })
         .collect()
 }
@@ -263,10 +270,16 @@ fn dropdown(
         let branches = branches(&depths, index);
         let data = row.session.read(cx);
         let (glyph, color) = crate::sidebar::status_glyph(data, &theme).unwrap_or((icons::DOT.into(), theme.muted));
+        let (glyph, color) = match row.status {
+            Status::Offline => (icons::DISCONNECT.into(), theme.faint),
+            _ => (glyph, color),
+        };
         let notice = data.notice.as_ref().filter(|_| data.attention);
         let text = match (row.status, notice) {
             (Status::Retrying, _) => data.retrying().unwrap_or("retrying").to_string(),
             (Status::Working, _) => crate::subagents::working(data.subagents.len()),
+            (Status::Offline, _) if row.place.is_some() => String::new(),
+            (Status::Offline, _) => "offline".into(),
             (Status::Failed, _) => data.failure_words().unwrap_or_else(|| "failed".into()),
             (_, Some((text, _))) => text.clone(),
             (Status::Waiting, None) => "waiting for input".to_string(),
@@ -307,6 +320,7 @@ fn dropdown(
                         .flex()
                         .gap(px(6.0))
                         .pl(px(20.0))
+                        .children(row.place.as_ref().map(|place| place.label(None, &theme).flex_none()))
                         .when(!row.project.is_empty(), |this| {
                             this.child(div().flex_none().text_color(theme.faint).child(row.project.clone()))
                         })
@@ -348,7 +362,7 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     let theme = ui::theme(cx);
     let line = div().flex().flex_1().w_0().h_full().justify_end().min_w_0();
     let messages = messages(view, cx);
-    let agents = agents(view, cx);
+    let agents = view.state(cx).map(|state| agents(state, view.store(cx), cx)).unwrap_or_default();
     let running = agents.len();
     let agents = arranged(agents);
     let hidden = running - agents.len();
@@ -423,10 +437,12 @@ fn status(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
             .children(count(Status::Retrying, spinner::MARK, theme.red, "retrying"))
             .children(count(Status::Waiting, icons::QUESTION, theme.orange, "waiting"))
             .children(count(Status::Limited, icons::LIMITS, theme.orange, "limited"))
+            .children(count(Status::Offline, icons::DISCONNECT, theme.muted, "offline"))
             .children(count(Status::Done, icons::CHECK, theme.green, "done"))
-            .when(agents.iter().all(|row| matches!(row.status, Status::Idle | Status::Failed)), |chip| {
-                chip.children(count(Status::Idle, icons::DOT, theme.muted, "idle"))
-            });
+            .when(
+                agents.iter().all(|row| matches!(row.status, Status::Idle | Status::Failed | Status::Offline)),
+                |chip| chip.children(count(Status::Idle, icons::DOT, theme.muted, "idle")),
+            );
     }
     if let Some(pose) = view.status_fade.pose() {
         chip = chip.child(div().absolute().right_0().bottom_0().child(dropdown(pose, &messages, &agents, hidden, cx)));
@@ -624,11 +640,8 @@ pub fn height(cx: &App) -> Pixels {
 pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let _layer = ui::within(ui::Layer::Dialog);
     let theme = ui::theme(cx);
-    let offline = view
-        .state(cx)
-        .and_then(|state| state.host.as_ref())
-        .and_then(|host| crate::uplink::wire::decode_key(&host.key))
-        .is_some_and(|key| crate::uplink::uplink(cx).is_none_or(|uplink| !uplink.read(cx).links.contains_key(&key)));
+    let elsewhere = view.state(cx).and_then(|state| mark::of_window(state, cx));
+    let offline = elsewhere.as_ref().is_some_and(Elsewhere::cut_off);
     let name = view.state(cx).map(|state| state.title()).unwrap_or_default();
     let name = if offline { format!("{name} · offline") } else { name };
     let height = height(cx);
@@ -676,14 +689,16 @@ pub fn render(view: &WorkspaceView, window: &Window, cx: &mut Context<WorkspaceV
                     div()
                         .id("workspace-name")
                         .occlude()
+                        .flex()
+                        .gap(px(6.0))
                         .min_w_0()
-                        .truncate()
                         .when(cfg!(target_os = "macos"), |this| {
                             this.ml(px(70.0)).relative().top(px(TRAFFIC_LIGHT_CENTER) - (height - px(1.0)) / 2.0)
                         })
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(theme.text)
-                        .child(name)
+                        .children(elsewhere.map(|place| place.icon("workspace-place", None, &theme)))
+                        .child(div().min_w_0().truncate().child(name))
                         .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
                             let position = event.position();
                             let items = crate::actions::workspace_menu(view, cx);
@@ -757,7 +772,7 @@ mod tests {
     use super::*;
 
     fn row(title: &str, status: Status, depth: usize, listed: bool) -> AgentRow<()> {
-        AgentRow { status, session: (), project: String::new(), title: title.into(), depth, listed }
+        AgentRow { status, session: (), place: None, project: String::new(), title: title.into(), depth, listed }
     }
 
     fn titles(rows: Vec<AgentRow<()>>) -> Vec<String> {
@@ -770,7 +785,8 @@ mod tests {
         let ago = |minutes: u64| now - Duration::from_secs(minutes * 60);
         assert!(listed(Status::Idle, false, ago(60), now) && !listed(Status::Idle, false, ago(61), now));
         assert!(!listed(Status::Idle, false, SystemTime::UNIX_EPOCH, now));
-        assert!(listed(Status::Idle, true, ago(600), now));
+        assert!(listed(Status::Idle, true, ago(600), now) && listed(Status::Offline, true, ago(600), now));
+        assert!(!listed(Status::Offline, false, ago(61), now));
         assert!(listed(Status::Idle, false, now + Duration::from_secs(60), now));
         for status in [Status::Waiting, Status::Done, Status::Working, Status::Limited] {
             assert!(listed(status, false, SystemTime::UNIX_EPOCH, now));

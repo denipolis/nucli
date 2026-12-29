@@ -1271,6 +1271,7 @@ fn tab_strip(
             )
         });
     let scope = SharedString::from(format!("file-tabs-{}-{group}", project.display()));
+    let place = view.state(cx).and_then(|state| crate::uplink::mark::of_path(state, project, cx));
     let list = motion::strip(scope, files.iter().map(|file| SharedString::from(file.clone())).collect(), window, cx);
     strip = strip.child(list.mark());
     for (index, file) in files.iter().enumerate() {
@@ -1302,6 +1303,10 @@ fn tab_strip(
                     focused,
                     &theme,
                 )
+                .children(place.as_ref().map(|place| {
+                    let fill = (selected && focused).then_some(theme.on_accent);
+                    place.icon(format!("file-place-{index}"), fill, &theme)
+                }))
                 .child(ui::tab_close(("file-close", index), selected && focused, dirty, &theme).on_click(cx.listener(
                     move |view, _, window, cx| {
                         close_tab(view, &close_project, &close_file, window, cx);

@@ -333,6 +333,16 @@ fn header(
     let list = motion::strip(scope, keys, window, cx);
     let tabs: Vec<AnyElement> =
         tabs.into_iter().enumerate().map(|(index, tab)| list.item(index, px(0.0), tab)).collect();
+    let follows = matches!(active, View::Files | View::Search | View::Changes | View::Commits) && !panel.collapsed;
+    let place = view.state(cx).filter(|_| follows).and_then(|state| {
+        let place = crate::uplink::mark::of_path(state, &view.current_project_path(cx)?, cx)?;
+        Some(match compact {
+            true => {
+                place.icon(format!("panel-place-{}-{stack}-{index}", dock.title()), None, &theme).into_any_element()
+            }
+            false => place.label(None, &theme).into_any_element(),
+        })
+    });
     let toggle = if panel.collapsed { expand_chevron(dock) } else { dock.chevron() };
     div()
         .id(SharedString::from(format!("panel-header-{}-{stack}-{index}", dock.title())))
@@ -351,6 +361,7 @@ fn header(
         .child(list.mark())
         .children(tabs)
         .child(div().flex_1())
+        .children(place)
         .child(
             div()
                 .id(SharedString::from(format!("panel-collapse-{}-{stack}-{index}", dock.title())))

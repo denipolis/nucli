@@ -405,10 +405,8 @@ fn pick_start(view: &mut WorkspaceView, idea: Idea, window: &mut Window, cx: &mu
                 pick_profile(view, idea.clone(), path.clone(), window, cx)
             })
             .glyph(icons::FOLDER, Some(theme.accent))
-            .detail(
-                crate::uplink::computers::label(view, project, cx)
-                    .unwrap_or_else(|| crate::paths::display(&project.path)),
-            )
+            .detail(crate::paths::display(&project.path))
+            .place(crate::uplink::mark::of_project(state, project, cx))
         })
         .collect();
     if items.is_empty() {

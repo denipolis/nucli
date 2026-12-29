@@ -125,9 +125,9 @@ impl Home {
         let tabs: Vec<&RemoteTab> = catalog.tabs.iter().filter(|tab| tab.project == project.path).collect();
         let (detail, state) = self.summary(&tabs, theme);
         let detail = match (&project.computer, project.offline) {
-            (Some(computer), true) => format!("{computer}, offline"),
-            (Some(computer), _) if project.closed => format!("{computer}, closed"),
-            (Some(computer), false) => format!("{computer} · {detail}"),
+            (Some(computer), true) => format!("{}, offline", icons::on(computer, true)),
+            (Some(computer), _) if project.closed => format!("{}, closed", icons::on(computer, false)),
+            (Some(computer), false) => format!("{} · {detail}", icons::on(computer, false)),
             (None, _) => detail.to_string(),
         };
         let (path, held) = (project.path.clone(), project.path.clone());

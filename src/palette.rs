@@ -11,6 +11,7 @@ use crate::icons;
 use crate::picks::{self, Picks};
 use crate::text_input::{InputEvent, TextInput};
 use crate::ui;
+use crate::uplink::mark::Elsewhere;
 use crate::window::WorkspaceView;
 
 pub type Run = Rc<dyn Fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>)>;
@@ -22,6 +23,7 @@ pub struct Item {
     pub glyph: &'static str,
     pub color: Option<Hsla>,
     pub detail: SharedString,
+    pub place: Option<Elsewhere>,
     pub section: SharedString,
     pub kind: Option<Kind>,
     pub key: SharedString,
@@ -49,6 +51,7 @@ impl Item {
             subtitle: SharedString::default(),
             glyph: "",
             color: None,
+            place: None,
             detail: SharedString::default(),
             section: SharedString::default(),
             kind: None,
@@ -81,6 +84,11 @@ impl Item {
 
     pub fn detail(mut self, text: impl Into<SharedString>) -> Item {
         self.detail = text.into();
+        self
+    }
+
+    pub fn place(mut self, place: Option<Elsewhere>) -> Item {
+        self.place = place;
         self
     }
 
@@ -932,6 +940,11 @@ impl Render for Palette {
                                                     )),
                                             )
                                         }),
+                                )
+                                .children(
+                                    item.place.as_ref().map(|place| {
+                                        place.label(active.then_some(theme.on_accent), &theme).flex_none()
+                                    }),
                                 )
                                 .child(div().flex_none().text_color(faint).child(item.detail.clone()))
                                 .when_some(item.star, |row, first| {

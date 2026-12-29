@@ -5,10 +5,11 @@ pub mod computers;
 pub mod files;
 pub(crate) mod host;
 pub mod lost;
+pub mod mark;
 mod members;
 pub mod nucleus;
-pub mod page;
 mod outside;
+pub mod page;
 #[cfg(test)]
 mod paired;
 pub mod pairing;
@@ -160,8 +161,8 @@ pub struct Uplink {
     dialog_left: Option<pairing::Dialog>,
     pub note: Option<String>,
     pub news: Vec<(String, String)>,
-    dialing: HashMap<Key, Dialing>,
     pub(crate) plan: Option<outside::Plan>,
+    dialing: HashMap<Key, Dialing>,
     watchers: Vec<Watcher>,
     pub mirrors: HashMap<String, Target>,
     outboxes: Arc<Mutex<HashMap<Key, Outbox>>>,
@@ -233,8 +234,8 @@ impl Uplink {
             dialog_left: None,
             note: None,
             news: Vec::new(),
-            dialing: HashMap::new(),
             plan: None,
+            dialing: HashMap::new(),
             watchers: Vec::new(),
             mirrors: HashMap::new(),
             outboxes: Default::default(),
@@ -367,13 +368,15 @@ impl Uplink {
     fn recall_led(&mut self, cx: &mut Context<Self>) {
         let store = store::store(cx);
         let known = store.read(cx).led.iter().filter(|led| store.read(cx).session(&led.tab).is_none());
-        let known = known.filter_map(|led| Some((led.tab.clone(), led.workspace.clone(), led.seen.clone()?)));
-        for (id, workspace, seen) in known.collect::<Vec<_>>() {
+        let known = known.filter_map(|led| Some((led.clone(), led.seen.clone()?)));
+        for (led, seen) in known.collect::<Vec<_>>() {
+            let id = led.tab.clone();
             let Some(key) = self.key_of(&id).filter(|key| !self.links.contains_key(key)) else { continue };
             let path = place::path(&key, &seen.project);
             self.add_mirror(key, seen, place::name(&path), cx);
             store.update(cx, |store, cx| {
-                let Some(state) = store.workspace_mut(&workspace).filter(|state| !state.closed) else { return };
+                let holds = |state: &&mut store::Workspace| !state.closed && led.belongs(state);
+                let Some(state) = store.workspaces.iter_mut().find(holds) else { return };
                 let project = state.projects.iter_mut().find(|project| project.path == path);
                 let project = project.unwrap_or(&mut state.scratch);
                 if !project.tabs.contains(&id) {
@@ -1237,12 +1240,12 @@ impl Uplink {
         if let Some(previous) = previous {
             self.notify_changes(key, &previous, &catalog, cx);
         }
-        self.sync_remotes(&key, cx);
-        self.back_online(&key, cx);
-        self.update_mirrors(&key, cx);
         if self.device(&key).is_some_and(|device| !device.member) {
             self.greet_member(key, cx);
         }
+        self.sync_remotes(&key, cx);
+        self.back_online(&key, cx);
+        self.update_mirrors(&key, cx);
         cx.notify();
     }
 
@@ -1298,13 +1301,16 @@ impl Uplink {
             session.update(cx, |session, cx| {
                 let chat = session.settings(cx).agent_chat;
                 let mut changed = meta.as_ref().is_some_and(|meta| session.apply_remote(meta, chat));
+                let busy = session.activity != Activity::Idle;
                 if !online && session.activity == Activity::Working {
                     session.activity = Activity::Idle;
+                    session.idle_since = SystemTime::now();
                     changed = true;
                 }
                 if let Some(remote) = &mut session.remote {
                     let next = Remote {
                         device: device.clone(),
+                        cut: remote.cut || !online && busy,
                         online,
                         control: control && online,
                         project: project.clone().unwrap_or_else(|| remote.project.clone()),
@@ -1386,6 +1392,8 @@ impl Uplink {
                 changes: meta.changes,
                 led: meta.supervised,
                 computer: meta.computer.clone(),
+                beyond: meta.offline,
+                cut: meta.cut || link.is_none() && meta.activity != Activity::Idle,
                 online: link.is_some(),
                 control,
             };
@@ -1689,6 +1697,8 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                     changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
                     panel: project.terminals.contains(id),
                     computer: elsewhere.map(|key| computer_named(&key, devices)),
+                    offline: session.out_of_reach(),
+                    cut: session.remote.as_ref().is_some_and(|remote| remote.cut),
                     ..remote_tab(store, session, &workspace.name, cx)
                 });
             }

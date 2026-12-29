@@ -7,6 +7,7 @@ use crate::icons;
 use crate::persist::Selected;
 use crate::store::Recent;
 use crate::ui;
+use crate::uplink::mark;
 use crate::window::WorkspaceView;
 
 pub struct Switcher {
@@ -91,7 +92,7 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
     )));
     for (index, entry) in switcher.entries.iter().enumerate() {
         let active = index == switcher.highlighted;
-        let (glyph, color, title, subtitle, mark) = match entry {
+        let (glyph, color, title, subtitle, mark, place) = match entry {
             Recent::Tab(id) => {
                 let Some(session) = store.session(id) else { continue };
                 let session = session.read(cx);
@@ -100,14 +101,16 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
                     .map(|project| project.display_name())
                     .unwrap_or_default();
                 let (glyph, color) = crate::sidebar::tab_glyph(session);
-                (glyph, color, session.display_title(), project, crate::sidebar::mark(session, &theme))
+                let place = state.and_then(|state| mark::of_session(state, session, cx));
+                (glyph, color, session.display_title(), project, crate::sidebar::mark(session, &theme), place)
             }
             Recent::File(path, file) => {
                 let name = state
                     .and_then(|state| state.project(path))
                     .map(|project| project.display_name())
                     .unwrap_or_default();
-                (icons::FILE, None, file.clone(), name, None)
+                let place = state.and_then(|state| mark::of_path(state, path, cx));
+                (icons::FILE, None, file.clone(), name, None, place)
             }
         };
         let row_index = index;
@@ -126,6 +129,7 @@ pub fn render(view: &WorkspaceView, switcher: &Switcher, cx: &mut Context<Worksp
                 )
                 .child(div().flex_1().truncate().child(SharedString::from(title)))
                 .child(div().text_color(if active { theme.on_accent } else { theme.faint }).child(subtitle))
+                .children(place.map(|place| place.label(active.then_some(theme.on_accent), &theme).flex_none()))
                 .children(mark.map(|color| div().text_color(color).child(icons::DOT)))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     if let Some(switcher) = view.switcher.as_mut() {

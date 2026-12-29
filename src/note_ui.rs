@@ -117,11 +117,13 @@ pub fn agent_head(glyph: &'static str, color: Hsla, title: impl Into<SharedStrin
         .child(trail)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn agent(
     glyph: &'static str,
     color: Hsla,
     title: impl Into<SharedString>,
     trail: Div,
+    place: Option<Div>,
     second: impl Into<SharedString>,
     size: f32,
     theme: &Theme,
@@ -129,15 +131,21 @@ pub fn agent(
     let head = agent_head(glyph, color, title, trail);
     let small = (size * 0.85).round();
     let second = second.into();
-    div().flex().flex_col().min_w_0().child(head).when(!second.trim().is_empty(), |agent| {
+    let second = match place.is_some() && !second.trim().is_empty() {
+        true => format!("· {second}").into(),
+        false => second,
+    };
+    div().flex().flex_col().min_w_0().child(head).when(place.is_some() || !second.trim().is_empty(), |agent| {
         agent.child(
             div()
                 .pl(text_start(0))
                 .text_size(px(small))
                 .line_height(px((small * 1.4).round()))
                 .text_color(theme.muted)
-                .truncate()
-                .child(second),
+                .flex()
+                .gap(px(GAP))
+                .children(place.map(|place| place.flex_shrink(0.).max_w(gpui::relative(0.6))))
+                .child(div().min_w_0().truncate().child(second)),
         )
     })
 }

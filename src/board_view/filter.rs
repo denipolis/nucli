@@ -158,6 +158,7 @@ fn items(workspace: &str, picked: &Rc<RefCell<Picked>>, cx: &App) -> Vec<Item> {
             }
         };
         let mut item = Item::new(title, toggle).glyph(mark(chosen.contains(&key)), None).detail(count.to_string());
+        item.place = key.as_deref().and_then(|name| crate::uplink::mark::of_name(state, name, cx));
         item.alternate = Some(Rc::new(only));
         item.stays = true;
         item

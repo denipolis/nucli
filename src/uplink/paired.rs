@@ -2465,6 +2465,97 @@ fn an_agent_that_already_runs_on_another_computer_goes_on_an_idea_here(cx: &mut 
 }
 
 #[gpui::test]
+fn what_runs_on_another_computer_is_marked_and_counted(cx: &mut TestAppContext) {
+    use super::mark::{self, Elsewhere, Reach};
+    use crate::session::Activity;
+    use crate::titlebar::{Status, agents};
+    let pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let nucleus = pair.nucleus.read_with(cx, |session, _| session.id.clone());
+    shed(cx, &pair);
+    let own = cx.update(|cx| crate::settings::get(cx).uplink.device_name());
+    let me = pair.uplink.read_with(cx, |uplink, _| *uplink.identity());
+    pair.learns(
+        |known| {
+            let garden = |tab: RemoteTab| RemoteTab { workspace: "Garden".into(), ..tab };
+            let path = |key: &Key, raw: &str| super::place::path(key, raw).to_string_lossy().into_owned();
+            let (pond, hut) = (path(&[9; 32], "/work/pond"), path(&me, "/work/hut"));
+            let project = |path: &str, name: &str, computer: Option<&str>| RemoteProject {
+                path: path.into(),
+                name: name.into(),
+                workspace: "Garden".into(),
+                computer: computer.map(String::from),
+                ..Default::default()
+            };
+            known.projects = vec![
+                project("/work/beds", "beds", None),
+                project(&pond, "pond", Some("tower")),
+                project(&hut, "hut", Some(&own)),
+            ];
+            let busy = |id: &str, project: &str, computer: Option<&str>| {
+                let computer = computer.map(String::from);
+                garden(RemoteTab { activity: Activity::Working, computer, ..worker(id, project) })
+            };
+            known.tabs = vec![
+                busy("rake0001", "/work/beds", None),
+                busy("hoe00001", &pond, Some("tower")),
+                busy("saw00001", &hut, Some(&own)),
+                RemoteTab { offline: true, cut: true, ..busy("axe00001", &pond, Some("tower")) },
+            ];
+        },
+        cx,
+    );
+    let mirror = |tab: &str| super::mirror_id(&pair.key, tab);
+    let shed = wire::encode_key(&pair.key);
+    fn hosted<'a>(store: &'a store::Store, key: &str) -> Option<&'a store::Workspace> {
+        store.remotes.iter().find(|state| state.host.as_ref().is_some_and(|host| host.key == key))
+    }
+    let place = |garden: bool, tab: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let store = store::store(cx).read(cx);
+            let state = if garden { hosted(store, &shed) } else { store.workspace(&home) }.unwrap();
+            let marked = mark::of_session(state, store.session(&mirror(tab)).unwrap().read(cx), cx);
+            marked.map(|place| (place.name, place.reach))
+        })
+    };
+    let on = |name: &str, reach: Reach| Some((name.to_string(), reach));
+    assert_eq!(place(true, "rake0001", cx), None);
+    assert_eq!(place(true, "saw00001", cx), None);
+    assert_eq!(place(true, "hoe00001", cx), on("tower", Reach::Online));
+    assert_eq!(place(true, "axe00001", cx), on("tower", Reach::Offline));
+    assert_eq!(place(false, "rake0001", cx), on("Shed", Reach::Online));
+    assert_eq!(place(false, "hoe00001", cx), on("tower", Reach::Online));
+
+    let counted = |garden: bool, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let store = store::store(cx).read(cx);
+            let state = if garden { hosted(store, &shed) } else { store.workspace(&home) }.unwrap();
+            let rows = agents(state, store, cx).into_iter().filter(|row| row.listed && row.title != "Nucleus");
+            let mut rows: Vec<Status> = rows.map(|row| row.status).collect();
+            rows.sort();
+            rows
+        })
+    };
+    assert_eq!(counted(true, cx), [Status::Working, Status::Working, Status::Working, Status::Offline]);
+    assert_eq!(counted(false, cx), []);
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, cx| {
+            store.started_from(&mirror("rake0001"), &nucleus, cx);
+            store.lead(&mirror("hoe00001"), &home, cx);
+        })
+    });
+    pair.learns(|_| (), cx);
+    assert_eq!(counted(false, cx), [Status::Working, Status::Working]);
+
+    let conn = pair.uplink.read_with(cx, |uplink, _| uplink.links[&pair.key].conn);
+    pair.uplink.update(cx, |uplink, cx| uplink.closed(conn, cx));
+    assert_eq!(counted(false, cx), [Status::Offline, Status::Offline]);
+    assert_eq!(place(false, "rake0001", cx), on("Shed", Reach::Offline));
+    let words = Elsewhere { name: "Shed".into(), reach: Reach::Offline };
+    assert_eq!(words.text(), format!("{} Shed, offline", crate::icons::DISCONNECT));
+}
+
+#[gpui::test]
 fn old_pairs_join_only_after_a_question_and_never_through_a_watcher(cx: &mut TestAppContext) {
     let pair = Pair::new(Refuses::Nothing, cx);
     shed(cx, &pair);

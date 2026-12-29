@@ -147,6 +147,8 @@ pub struct Remote {
     pub changes: Option<crate::git::DiffStat>,
     pub led: bool,
     pub computer: Option<String>,
+    pub beyond: bool,
+    pub cut: bool,
     pub online: bool,
     pub control: bool,
 }
@@ -497,6 +499,8 @@ impl Session {
             remote.changes = tab.changes;
             remote.led = tab.supervised;
             remote.computer = tab.computer.clone();
+            remote.beyond = tab.offline;
+            remote.cut = tab.cut;
         }
         let after = (
             self.name.clone(),
@@ -653,6 +657,10 @@ impl Session {
 
     pub fn is_offline(&self) -> bool {
         self.remote.as_ref().is_some_and(|remote| !remote.online)
+    }
+
+    pub fn out_of_reach(&self) -> bool {
+        self.remote.as_ref().is_some_and(|remote| !remote.online || remote.beyond)
     }
 
     pub fn is_starting(&self) -> bool {

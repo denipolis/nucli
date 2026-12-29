@@ -5,6 +5,7 @@ use gpui::{
 };
 
 use super::devices::Device;
+use super::mark::{self, Elsewhere};
 use super::protocol::RemoteTab;
 use super::wire::Key;
 use super::{Uplink, mirror_id};
@@ -53,9 +54,9 @@ pub fn tab_row(
     key: Key,
     tab: &RemoteTab,
     indent: f32,
-    selected: bool,
-    opened: bool,
-    place: Option<String>,
+    (selected, opened): (bool, bool),
+    place: Option<&Elsewhere>,
+    project: Option<String>,
     cx: &mut Context<WorkspaceView>,
 ) -> AnyElement {
     let theme = ui::theme(cx);
@@ -72,8 +73,8 @@ pub fn tab_row(
     } else {
         theme.faint
     };
-    let subtitle = match place {
-        Some(place) => place,
+    let subtitle = match project {
+        Some(project) => project,
         None if tab.stopped().is_some() => "failed".into(),
         None if !tab.running => "exited".into(),
         None => match tab.limited_until() {
@@ -113,6 +114,7 @@ pub fn tab_row(
                 .gap(px(6.0))
                 .overflow_hidden()
                 .child(div().min_w_0().truncate().text_color(title_color).child(tab.title.clone()))
+                .children(place.map(|place| place.label(selected.then_some(theme.on_accent), &theme)))
                 .child(
                     div()
                         .flex_1()
@@ -217,10 +219,9 @@ pub fn palette_items(theme: &Theme, cx: &App) -> Vec<crate::palette::Item> {
                         uplink.update(cx, |uplink, cx| uplink.open_mirror(key, &id, &workspace, cx));
                     }
                 })
-                .subtitle(match project {
-                    Some(project) => format!("{device} · {project}"),
-                    None => device.clone(),
-                })
+                .subtitle(project.unwrap_or_default())
+                .place(mark::of_tab(tab, Some(&device), cx))
+                .keywords(vec![device.clone()])
                 .glyph(glyph, color.map(|color| color.color(theme.dark)))
                 .kind(crate::palette::Kind::Tab, pick)
                 .rank(7),

@@ -106,6 +106,7 @@ pub fn terminal_panel(
         };
         let tint = data.color.map(|color| color.color(theme.dark));
         let title = data.terminal_title();
+        let place = view.state(cx).and_then(|state| crate::uplink::mark::of_session(state, data, cx));
         let (select_id, menu_id, close_id, middle_id) = (id.clone(), id.clone(), id.clone(), id.clone());
         let dragged = crate::sidebar::DraggedTab { id: id.clone(), title: title.clone() };
         let path = project.path.clone();
@@ -128,6 +129,9 @@ pub fn terminal_panel(
                     })
                     .child(div().flex_none().when(!selected, |this| this.text_color(glyph_color)).child(glyph))
                     .child(title)
+                    .children(place.map(|place| {
+                        place.icon(format!("terminal-place-{id}"), selected.then_some(theme.on_accent), &theme)
+                    }))
                     .child(
                         div()
                             .id(SharedString::from(format!("terminal-close-{id}")))

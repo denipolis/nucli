@@ -873,6 +873,7 @@ fn header(
                     .nucleus_menu(move |view, cx| crate::nucleus_menu::project(view, &path, cx))
             },
         );
+    let place = view.state(cx).and_then(|state| crate::uplink::mark::of_session(state, data, cx));
     let id = data.id.clone();
     let scope = SharedString::from(format!("header-status-{id}"));
     let born = motion::changed(scope, format!("{color:?}"), window, cx);
@@ -895,6 +896,7 @@ fn header(
         .child(status)
         .child(div().flex_none().text_color(kind_color).child(kind))
         .child(div().flex_none().max_w(px(320.0)).truncate().child(data.display_title()))
+        .children(place.map(|place| place.label(None, &theme).flex_none()))
         .children(project)
         .child(
             div()

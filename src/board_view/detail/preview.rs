@@ -85,6 +85,7 @@ pub(super) fn render(
         false => super::super::headline::doing(session),
     };
     let small = crate::settings::here(cx).ui_line(0.85);
+    let summary = if shown.place.is_some() { format!("· {}", shown.summary) } else { shown.summary };
     let second = div()
         .flex()
         .items_center()
@@ -93,7 +94,8 @@ pub(super) fn render(
         .text_size(px(small))
         .line_height(px((small * 1.4).round()))
         .text_color(theme.muted)
-        .child(div().min_w_0().truncate().child(shown.summary))
+        .children(shown.place.map(|place| place.label(None, &theme).flex_none()))
+        .child(div().min_w_0().truncate().child(summary))
         .when_some(activity, |row, text| {
             row.child(
                 div()

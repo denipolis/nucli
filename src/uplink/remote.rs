@@ -253,7 +253,7 @@ impl Uplink {
                     let left = mirror_own(state, &catalog, key);
                     gone.extend(left.into_iter().map(|project| (state.id.clone(), project)));
                 }
-                let here = store.led.iter().filter(|led| led.workspace == state.id).filter_map(raw).collect();
+                let here = store.led.iter().filter(|led| led.belongs(state)).filter_map(raw).collect();
                 let here = guided(&catalog, here);
                 let here = catalog.tabs.iter().filter(|tab| here.contains(&tab.id) && !tab.panel);
                 let here: Vec<String> =

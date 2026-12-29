@@ -13,6 +13,7 @@ use crate::sidebar::{DragPreview, DraggedTab, TabInfo};
 use crate::splits::{self, Direction, Rect, Zone};
 use crate::store::{self, FilePlace, Launcher};
 use crate::ui;
+use crate::uplink::mark;
 use crate::window::WorkspaceView;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -103,6 +104,8 @@ fn header(
     let theme = ui::theme(cx);
     let Some(session) = view.store(cx).session(id) else { return div().into_any_element() };
     let info = TabInfo::new(session.read(cx), &theme);
+    let place = view.state(cx).and_then(|state| mark::of_session(state, session.read(cx), cx));
+    let fill = focused.then_some(theme.on_accent);
     let (text, faint) = if focused { (theme.on_accent, theme.on_accent) } else { (theme.muted, theme.faint) };
     let glyph = if focused {
         theme.on_accent
@@ -133,7 +136,9 @@ fn header(
         .when_some(tint, |this, tint| this.child(crate::sidebar::stripe(tint)))
         .text_color(text)
         .child(div().flex_none().text_color(glyph).child(info.glyph.0))
-        .child(div().flex_1().min_w_0().truncate().child(info.title.clone()))
+        .child(div().min_w_0().truncate().child(info.title.clone()))
+        .children(place.map(|place| place.label(fill, &theme)))
+        .child(div().flex_1())
         .children(info.status.map(|(status, color)| {
             let born =
                 motion::changed(SharedString::from(format!("pane-status-{id}")), format!("{color:?}"), window, cx);

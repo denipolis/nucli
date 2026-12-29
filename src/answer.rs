@@ -158,7 +158,8 @@ pub(crate) fn agent_then(
         return;
     }
     let Some(prompt) = question(state, session) else { return };
-    let title = format!("{} · {}", session.display_title(), prompt.text);
+    let place = crate::uplink::mark::of_session(state, session, cx).map(|place| format!(" · {}", place.text()));
+    let title = format!("{}{} · {}", session.display_title(), place.unwrap_or_default(), prompt.text);
     let (tab, id) = (tab.to_owned(), entity.entity_id());
     let options = prompt.options.clone();
     dialog(view, &title, &options, initial, window, cx, move |view, reply, cx| {

@@ -12,9 +12,10 @@ use crate::nucleus_menu::NucleusMenu;
 use crate::persist::{Selected, View};
 use crate::session::{Activity, Kind, Session};
 use crate::settings;
-use crate::store::{self, Project};
+use crate::store::{self, Project, Workspace};
 use crate::text_input::TextInput;
 use crate::ui;
+use crate::uplink::mark::{self, Elsewhere};
 use crate::window::{Rename, WorkspaceView};
 use crate::{icons, spinner};
 
@@ -62,21 +63,16 @@ pub struct TabInfo {
     pub supervised: bool,
     pub parent: Option<(String, String)>,
     pub cache: Option<String>,
+    pub place: Option<Elsewhere>,
+    pub named: bool,
 }
 
 impl TabInfo {
-    fn within(state: &crate::store::Workspace, session: &Session, theme: &crate::theme::Theme) -> TabInfo {
+    fn within(state: &Workspace, session: &Session, theme: &crate::theme::Theme, cx: &App) -> TabInfo {
         let led = session.remote.as_ref().is_some_and(|remote| remote.led && state.host.is_some());
         let info = TabInfo::new(session, theme);
-        let loose = state.scratch.tabs.contains(&session.id);
-        let computer = crate::uplink::computers::runs_on(state, session).filter(|_| loose);
-        let offline = if session.is_offline() { ", offline" } else { "" };
-        let subtitle = match computer {
-            Some(name) if info.subtitle.is_empty() => format!("{name}{offline}"),
-            Some(name) => format!("{} · {name}{offline}", info.subtitle),
-            None => info.subtitle,
-        };
-        TabInfo { supervised: info.supervised || led, subtitle, ..info }
+        let (place, named) = (mark::of_session(state, session, cx), state.scratch.tabs.contains(&session.id));
+        TabInfo { supervised: info.supervised || led, place, named, ..info }
     }
 
     pub fn new(session: &Session, theme: &crate::theme::Theme) -> TabInfo {
@@ -114,6 +110,8 @@ impl TabInfo {
             supervised: session.led(),
             cache: ui::cache_line(session.agent_info.as_ref()),
             parent: None,
+            place: None,
+            named: false,
         }
     }
 }
@@ -240,6 +238,8 @@ fn project_row(
     let chevron = if project.collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
     let (text, faint) = if selected { (theme.on_accent, theme.on_accent) } else { (theme.text, theme.faint) };
     let id = SharedString::from(format!("project-{}", project.path.display()));
+    let place = view.state(cx).and_then(|state| mark::of_project(state, project, cx));
+    let fill = selected.then_some(theme.on_accent);
     let click_path = path.clone();
     let menu_path = path.clone();
     let toggle_path = path.clone();
@@ -283,10 +283,7 @@ fn project_row(
                 .gap(px(6.0))
                 .overflow_hidden()
                 .child(div().min_w_0().truncate().child(name.clone()))
-                .children(
-                    crate::uplink::computers::label(view, project, cx)
-                        .map(|computer| div().flex_1().min_w_0().truncate().text_color(faint).child(computer)),
-                )
+                .children(place.map(|place| place.label(fill, &theme).flex_1()))
                 .into_any_element()
         }))
         .children(status.map(|status| div().flex_none().child(status)))
@@ -415,6 +412,7 @@ fn tab_row(
     let action_id = id.clone();
     let dragged = DraggedTab { id: id.clone(), title: info.title.clone() };
     let accent = theme.accent;
+    let fill = selected.then_some(theme.on_accent);
     let group = SharedString::from(format!("tab-row-{id}"));
     let inner = div()
         .flex()
@@ -444,6 +442,10 @@ fn tab_row(
                 .gap(px(6.0))
                 .overflow_hidden()
                 .child(div().min_w_0().truncate().text_color(title_color).child(info.title.clone()))
+                .children(info.place.as_ref().map(|place| match info.named {
+                    true => place.label(fill, &theme).into_any_element(),
+                    false => place.icon(format!("tab-place-{id}"), fill, &theme).into_any_element(),
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -619,7 +621,7 @@ fn projects(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Con
             });
             let selected = state.selected_tab() == Some(id.as_str());
             let theme = ui::theme(cx);
-            let mut info = TabInfo::within(&state, session.read(cx), &theme);
+            let mut info = TabInfo::within(&state, session.read(cx), &theme, cx);
             info.gutter = width;
             info.indent = indent + NEST * (*depth).min(MAX_NEST) as f32;
             info.watched = crate::uplink::sidebar::watched(id, cx);
@@ -670,14 +672,17 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
     let mut remote: Vec<_> = match &state.host {
         Some(host) => crate::uplink::sidebar::agents(&host.key, &state.name, query, cx)
             .into_iter()
-            .map(|(group, key, tab)| (group, key, tab, None))
+            .map(|(group, key, tab)| {
+                let place = mark::of_tab(&tab, None, cx);
+                (group, key, tab, place, None)
+            })
             .collect(),
         None => crate::uplink::computers::agents(query, cx)
             .into_iter()
-            .map(|(group, key, tab, place)| (group, key, tab, Some(place)))
+            .map(|(group, key, tab, place, project)| (group, key, tab, Some(place), Some(project)))
             .collect(),
     };
-    remote.retain(|(_, key, tab, _)| !shown.contains(&crate::uplink::mirror_id(key, &tab.id)));
+    remote.retain(|(_, key, tab, ..)| !shown.contains(&crate::uplink::mirror_id(key, &tab.id)));
     let opened: Vec<String> =
         crate::uplink::uplink(cx).map(|uplink| uplink.read(cx).mirrors.keys().cloned().collect()).unwrap_or_default();
     let mut rows = Vec::new();
@@ -701,17 +706,26 @@ fn board(view: &WorkspaceView, query: &str, window: &mut Window, cx: &mut Contex
             let Some((_, session, path)) = items.iter().find(|(item, ..)| *item == id) else { continue };
             let project = state.project(path).cloned().unwrap_or_default();
             let selected = state.selected_tab() == Some(id.as_str());
-            let mut info = TabInfo::within(&state, session.read(cx), &theme);
+            let mut info = TabInfo::within(&state, session.read(cx), &theme, cx);
+            info.named = true;
             info.indent += NEST * depth.min(MAX_NEST) as f32;
             let key = SharedString::from(format!("tab-{id}"));
             let status = info.status.take().map(|status| faded(&key, status, selected, window, cx));
             rows.push((key, tab_row(view, &project, info, selected, None, status, cx)));
         }
-        for (_, key, tab, place) in others {
+        for (_, key, tab, place, project) in others {
             let id = crate::uplink::mirror_id(key, &tab.id);
             let selected = state.selected_tab() == Some(id.as_str());
             let opened = opened.contains(&id);
-            let row = crate::uplink::sidebar::tab_row(*key, tab, 38.0, selected, opened, place.clone(), cx);
+            let row = crate::uplink::sidebar::tab_row(
+                *key,
+                tab,
+                38.0,
+                (selected, opened),
+                place.as_ref(),
+                project.clone(),
+                cx,
+            );
             rows.push((SharedString::from(format!("tab-{id}")), row));
         }
     }

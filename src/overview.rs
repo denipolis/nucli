@@ -99,20 +99,26 @@ pub fn project(view: &mut WorkspaceView, path: &Path, cx: &mut Context<Workspace
         .unwrap_or_default();
     let last = settings.tabs.default_agent.clone().or(project.last_launcher.clone()).or(last_launcher);
     let menu_path = path.to_path_buf();
-    let mut content =
-        div().w(px(720.0)).max_w_full().flex().flex_col().pt(px(40.0)).pb(px(40.0)).child(
-            div()
-                .flex()
-                .nucleus_menu(move |view, cx| crate::nucleus_menu::project(view, &menu_path, cx))
-                .gap(px(12.0))
-                .items_center()
-                .child(div().flex_none().w(px(34.0)).text_size(px(26.0)).text_color(tint).child(icons::FOLDER))
-                .child(
-                    div().flex().flex_col().child(div().text_size(px(20.0)).child(project.display_name())).child(
-                        div().text_color(theme.muted).child(format!("{}{branch}", paths::display(&project.path))),
-                    ),
-                ),
-        );
+    let mut content = div().w(px(720.0)).max_w_full().flex().flex_col().pt(px(40.0)).pb(px(40.0)).child(
+        div()
+            .flex()
+            .nucleus_menu(move |view, cx| crate::nucleus_menu::project(view, &menu_path, cx))
+            .gap(px(12.0))
+            .items_center()
+            .child(div().flex_none().w(px(34.0)).text_size(px(26.0)).text_color(tint).child(icons::FOLDER))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(px(20.0)).child(project.display_name()))
+                    .children(
+                        view.state(cx)
+                            .and_then(|state| crate::uplink::mark::of_project(state, &project, cx))
+                            .map(|place| place.label(None, &theme)),
+                    )
+                    .child(div().text_color(theme.muted).child(format!("{}{branch}", paths::display(&project.path)))),
+            ),
+    );
     let control = crate::backend::Backend::of(&view.workspace, &project.path, cx).controls(cx);
     if control {
         content = content.child(section("new", cx));

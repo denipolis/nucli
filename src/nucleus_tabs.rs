@@ -12,6 +12,7 @@ use crate::motion;
 use crate::nucleus_menu::{self, NucleusMenu};
 use crate::persist::View;
 use crate::sidebar::DragPreview;
+use crate::uplink::mark;
 use crate::window::WorkspaceView;
 use crate::{icons, nucleus, ui};
 
@@ -210,6 +211,12 @@ pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
             Tab::View(kind, _) => (kind.glyph(), theme.muted, kind.title().into()),
         };
         let active = tab == tabs.active();
+        let place = view.state(cx).and_then(|state| match tab {
+            Tab::Session(id) => mark::of_session(state, view.store(cx).session(id)?.read(cx), cx),
+            _ => mark::of_path(state, tab.path()?, cx),
+        });
+        let place = place
+            .map(|place| place.icon(format!("nucleus-tab-place-{tab:?}"), active.then_some(theme.on_accent), &theme));
         let (close, middle) = (tab.clone(), tab.clone());
         let target = tab.clone();
         let menu_tab = tab.clone();
@@ -223,6 +230,7 @@ pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
             true,
             &theme,
         )
+        .children(place)
         .nucleus_menu(move |view, cx| tab_menu(view, &menu_tab, cx))
         .on_click(cx.listener(move |view, _, window, cx| nucleus::select_tab(view, target.clone(), window, cx)))
         .when_some(dragged, |this, (index, dragged)| {

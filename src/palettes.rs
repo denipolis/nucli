@@ -11,6 +11,7 @@ use crate::settings;
 use crate::settings_list::{Control, SETTINGS};
 use crate::store::{self, Launcher};
 use crate::ui;
+use crate::uplink::mark;
 use crate::window::WorkspaceView;
 
 fn select_anywhere(
@@ -167,6 +168,7 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
                     .glyph(glyph, color.map(|color| color.color(theme.dark)))
                     .kind(Kind::Tab, format!("tab:{id}"))
                     .keywords(words.clone())
+                    .place(mark::of_session(workspace, session, cx))
                     .rank(if workspace.id == view.workspace { 12 } else { 8 }),
                 );
             }
@@ -181,6 +183,7 @@ pub fn everything(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<
                     select_anywhere(view, workspace_id.clone(), Selected::Project(path.clone()), window, cx)
                 })
                 .subtitle(paths::display(&project.path))
+                .place(mark::of_project(workspace, project, cx))
                 .glyph(icons::FOLDER, Some(project.color.map(|color| color.color(theme.dark)).unwrap_or(theme.accent)))
                 .kind(Kind::Project, format!("project:{}", project.path.display()))
                 .rank(10),

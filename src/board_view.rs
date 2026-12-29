@@ -24,6 +24,7 @@ use crate::nucleus_menu::{NucleusMenu, sections};
 use crate::session::Activity;
 use crate::store::Workspace;
 use crate::theme::{ItemColor, Theme};
+use crate::uplink::mark;
 use crate::window::WorkspaceView;
 use crate::{icons, idea_view, note_ui, nucleus, resize, spinner, ui};
 
@@ -513,10 +514,11 @@ fn agent_line(
             .child(spinner::text(glyph)),
     );
     let size = crate::settings::here(cx).ui_font_size();
+    let place = shown.place.map(|place| place.label(None, theme));
     div()
         .id(SharedString::from(format!("board-agent-{key}")))
         .tooltip(ui::tooltip(shown.tooltip))
-        .child(note_ui::agent(shown.glyph, shown.color, shown.title, trail, shown.details, size, theme))
+        .child(note_ui::agent(shown.glyph, shown.color, shown.title, trail, place, shown.details, size, theme))
         .into_any_element()
 }
 
@@ -587,7 +589,10 @@ fn tile(
         CardRow::Project { name, progress } => line()
             .flex_wrap()
             .when(!name.is_empty(), |row| {
-                row.child(div().flex_grow(1.0).max_w_full().truncate().text_color(theme.muted).child(name.to_owned()))
+                let place =
+                    mark::of_name(state, name, cx).map(|place| place.icon(format!("board-place-{key}"), None, theme));
+                let name = div().min_w_0().truncate().text_color(theme.muted).child(name.to_owned());
+                row.child(line().flex_grow(1.0).max_w_full().min_w_0().child(name).children(place))
             })
             .when(progress, |row| row.child(meter().ml_auto()))
             .into_any_element(),

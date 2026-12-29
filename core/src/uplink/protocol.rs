@@ -103,6 +103,10 @@ pub struct RemoteTab {
     pub idle: Option<SystemTime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 impl RemoteTab {
@@ -196,6 +200,8 @@ impl Default for RemoteTab {
             parent: None,
             idle: None,
             computer: None,
+            offline: false,
+            cut: false,
         }
     }
 }

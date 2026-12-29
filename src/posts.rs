@@ -49,6 +49,16 @@ pub struct Led {
     pub seen: Option<RemoteTab>,
 }
 
+impl Led {
+    pub fn belongs(&self, state: &store::Workspace) -> bool {
+        let started = |by: &str| state.nucleus.tab.as_deref() == Some(by) || state.project_of(by).is_some();
+        match self.workspace.is_empty() {
+            true => self.by.as_deref().is_some_and(started),
+            false => self.workspace == state.id,
+        }
+    }
+}
+
 fn plain(text: &str) -> String {
     let words: Vec<&str> = text.split(|letter: char| letter.is_whitespace() || letter.is_control()).collect();
     let line = words.into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");

@@ -15,6 +15,7 @@ use crate::palette::{self, Palette};
 use crate::persist::Note;
 use crate::session::Activity;
 use crate::store::Workspace;
+use crate::uplink::mark::{self, Elsewhere};
 use crate::window::WorkspaceView;
 use crate::{icons, menu, note_ui, spinner, ui};
 pub(crate) use reply::{PREVIEW, Reply, has_reply, is_reply};
@@ -822,6 +823,7 @@ pub struct Described {
     pub summary: String,
     pub details: String,
     pub status_time: Option<String>,
+    pub place: Option<Elsewhere>,
     pub tooltip: String,
 }
 
@@ -850,7 +852,7 @@ pub fn described(
         failed: session.failed().is_some(),
         background: session.background,
         limited,
-        offline: session.is_offline(),
+        offline: session.out_of_reach(),
         worked: session.since.elapsed().unwrap_or_default(),
         countdown,
         finished: session.notice.as_ref().map(|(_, time)| *time),
@@ -863,17 +865,11 @@ pub fn described(
     let profile = session.agent_label().map(String::from).or(program);
     let model = info.and_then(|info| info.model.clone()).or_else(|| session.model.clone());
     let project = crate::uplink::computers::project_name(state, tab, session);
-    let computer = crate::uplink::computers::runs_on(state, session);
+    let place = mark::of_session(state, session, cx);
     let own = session.own_branch().map(String::from);
-    let branch = own.clone().or_else(|| computer.clone());
     let details = second_line(profile.as_deref(), model.as_deref(), None, own.as_deref());
-    let details = match &computer {
-        Some(name) if session.is_offline() => format!("{name}, offline · {details}"),
-        Some(name) => format!("{name} · {details}"),
-        None => details,
-    };
-    let second = second_line(profile.as_deref(), model.as_deref(), Some(&words), branch.as_deref());
-    let summary = second_line(profile.as_deref(), model.as_deref(), Some(&words), computer.as_deref());
+    let second = second_line(profile.as_deref(), model.as_deref(), Some(&words), own.as_deref());
+    let summary = second_line(profile.as_deref(), model.as_deref(), Some(&words), None);
     let started = info.and_then(|info| info.started).unwrap_or(session.started);
     let context = info.and_then(|info| {
         let used = nucli_core::chips::tokens(info.tokens?);
@@ -890,7 +886,7 @@ pub fn described(
         ("profile", profile),
         ("model", model),
         ("project", project),
-        ("computer", computer),
+        ("computer", place.as_ref().map(Elsewhere::words)),
         ("branch", own),
         ("status", Some(words)),
         ("started", Some(crate::limit::until(started))),
@@ -916,6 +912,7 @@ pub fn described(
         summary,
         details,
         status_time,
+        place,
         tooltip: tooltip.join("\n"),
     })
 }
@@ -999,7 +996,9 @@ pub fn agent_rows(
         .when(total > 0, |this| this.child(note_ui::count(done, total, &theme)))
         .child(div().text_color(color).child(spinner::text(status)));
     let trail = note_ui::trail_with(group.clone(), Some(value.into_any_element()), actions.into_iter().collect());
-    let block = note_ui::agent(shown.glyph, shown.color, shown.title, trail, shown.second, size, &theme).flex_1();
+    let place = shown.place.map(|place| place.label(None, &theme));
+    let block =
+        note_ui::agent(shown.glyph, shown.color, shown.title, trail, place, shown.second, size, &theme).flex_1();
     let row = note_ui::row(group, &theme)
         .pl(note_ui::indent(agent.depth))
         .tooltip(ui::tooltip(shown.tooltip))

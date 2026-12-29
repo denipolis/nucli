@@ -3,6 +3,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, PromptLevel, Task, Window};
 
 use super::devices::Device;
+use super::mark::Elsewhere;
 use super::protocol::{ABSENT, Catalog, RemoteTab};
 use super::sidebar::seen;
 use super::wire::Key;
@@ -57,7 +58,7 @@ fn group(tab: &RemoteTab) -> usize {
     }
 }
 
-pub fn agents(query: &str, cx: &App) -> Vec<(usize, Key, RemoteTab, String)> {
+pub fn agents(query: &str, cx: &App) -> Vec<(usize, Key, RemoteTab, Elsewhere, String)> {
     let mut agents = Vec::new();
     for (key, device, catalog) in known(cx) {
         let Some(catalog) = catalog else { continue };
@@ -67,29 +68,13 @@ pub fn agents(query: &str, cx: &App) -> Vec<(usize, Key, RemoteTab, String)> {
                 continue;
             }
             let project = catalog.projects.iter().find(|project| project.path == tab.project);
-            let place = match project.filter(|project| !project.name.is_empty()) {
-                Some(project) => format!("{} · {}", device.name, project.name),
-                None => device.name.clone(),
-            };
-            if matches(query, &[&tab.title, &place]) {
-                agents.push((group(tab), key, tab.clone(), place));
+            let project = project.map(|project| project.name.clone()).unwrap_or_default();
+            if matches(query, &[&tab.title, &device.name, &project]) {
+                agents.push((group(tab), key, tab.clone(), Elsewhere::online(&device.name), project));
             }
         }
     }
     agents
-}
-
-pub fn label(view: &WorkspaceView, project: &store::Project, cx: &App) -> Option<String> {
-    let name = match view.state(cx)?.host {
-        Some(_) => project.computer.clone()?,
-        None => super::uplink(cx)?.read(cx).device_name(&project.away()?),
-    };
-    Some(match (project.offline, project.shut, project.closed) {
-        (true, ..) => format!("{name}, offline"),
-        (_, true, _) => format!("{name}, not open"),
-        (.., true) => format!("{name}, closed"),
-        _ => name,
-    })
 }
 
 pub fn shut(name: &str) -> String {
@@ -112,14 +97,6 @@ pub fn absent(workspace: &str, path: &std::path::Path, cx: &App) -> Option<Strin
     match uplink.links.get(&key) {
         None => Some(format!("{name} is offline")),
         Some(link) => link.catalog.as_ref().is_some_and(|catalog| catalog.shut()).then(|| shut(&name)),
-    }
-}
-
-pub fn runs_on(state: &store::Workspace, session: &crate::session::Session) -> Option<String> {
-    let remote = session.remote.as_ref()?;
-    match state.host {
-        Some(_) => remote.computer.clone().or_else(|| state.project_of(&session.id)?.computer.clone()),
-        None => Some(remote.device.clone()),
     }
 }
 
@@ -239,7 +216,9 @@ pub fn open_project(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
                 palette::Item::new(project.name.clone(), move |view, _, cx| {
                     remote_actions::add_here(view, key, raw.clone(), cx)
                 })
-                .subtitle(format!("{} · {}", device.name, project.path))
+                .subtitle(project.path.clone())
+                .place(Some(Elsewhere::online(&device.name)).filter(|_| !own))
+                .keywords(vec![device.name.clone()])
                 .glyph(icons::FOLDER, project.color.map(|color| color.color(theme.dark))),
             );
         }
