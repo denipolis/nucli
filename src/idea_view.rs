@@ -489,6 +489,7 @@ pub(crate) fn needs_rows(
 ) -> Vec<AnyElement> {
     let Some(root) = family.first() else { return Vec::new() };
     let theme = ui::theme(cx);
+    let control = !crate::nucleus::watch_only(view, cx);
     let mut rows = Vec::new();
     for need in crate::ideas::needs(&state.nucleus.ideas, family, |tab| is_waiting(tab, cx)) {
         let subject = need.subject().1;
@@ -507,7 +508,9 @@ pub(crate) fn needs_rows(
                 let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
                 let menu = {
                     let (owner, event, text) = (owner_id.clone(), event.clone(), prefixed(root, owner, text));
-                    move |_: &WorkspaceView, _: &App| idea_item_menu(&owner, &event, &text, None, reply.as_ref())
+                    move |_: &WorkspaceView, _: &App| {
+                        idea_item_menu(&owner, &event, &text, None, reply.as_ref(), control)
+                    }
                 };
                 let click = cx.listener(move |view, _, _, cx| {
                     cx.stop_propagation();
@@ -519,7 +522,7 @@ pub(crate) fn needs_rows(
                     .on_click(click)
                     .into_any_element();
                 let who = (owner.id != root.id).then(|| owner.id.clone());
-                let buttons = reply_button.into_iter().chain([clear]).collect();
+                let buttons = reply_button.into_iter().chain(control.then_some(clear)).collect();
                 rows.push(
                     attention_row(
                         icons::CROSS,
@@ -548,6 +551,7 @@ pub(crate) fn step_rows(
 ) {
     let Some(idea) = family.first() else { return };
     let theme = ui::theme(cx);
+    let control = !crate::nucleus::watch_only(view, cx);
     for item in open_items(family, note.is_none()) {
         if !matches!(item.event, Event::Done { .. }) {
             continue;
@@ -562,19 +566,21 @@ pub(crate) fn step_rows(
         let sent = reply.as_ref().and_then(|reply| reply.sent(state, cx));
         let menu = {
             let (owner, event, text) = (owner.clone(), item.event.clone(), text.clone());
-            move |_: &WorkspaceView, _: &App| idea_item_menu(&owner, &event, &text, quote.clone(), reply.as_ref())
+            move |_: &WorkspaceView, _: &App| {
+                idea_item_menu(&owner, &event, &text, quote.clone(), reply.as_ref(), control)
+            }
         };
         let click = cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
             resolve(view, &owner, &item.event, cx);
         });
-        let mark = note_ui::mark("○", theme.muted)
-            .id(id.clone())
-            .cursor_pointer()
-            .hover(|style| style.text_color(theme.accent))
-            .tooltip(ui::tooltip("Complete step"))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(click);
+        let mark = note_ui::mark("○", theme.muted).id(id.clone()).when(control, |mark| {
+            mark.cursor_pointer()
+                .hover(|style| style.text_color(theme.accent))
+                .tooltip(ui::tooltip("Complete step"))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(click)
+        });
         steps.push(
             note_ui::row(format!("idea-row-{id}"), &theme)
                 .nucleus_menu(menu)
@@ -599,11 +605,12 @@ fn idea_item_menu(
     text: &str,
     quote: Option<String>,
     reply: Option<&Reply>,
+    control: bool,
 ) -> Vec<menu::Item> {
     let label = if matches!(event, Event::Done { .. }) { "Complete Step" } else { "Clear Blocker" };
     let (owner, event) = (owner.to_owned(), event.clone());
     let resolve = menu::action(label, move |view, _, cx| resolve(view, &owner, &event, cx));
-    let mut acts: Vec<_> = reply.map(Reply::menu).into_iter().chain([resolve]).collect();
+    let mut acts: Vec<_> = reply.map(Reply::menu).into_iter().chain(control.then_some(resolve)).collect();
     if let Some(quote) = quote {
         acts.push(menu::action("Mention in Chat", move |view, window, cx| {
             crate::nucleus::attach(view, quote.clone(), window, cx)
@@ -612,7 +619,7 @@ fn idea_item_menu(
     crate::nucleus_menu::sections([acts, vec![menu::copy("Copy Text", text)]])
 }
 
-fn review_row(state: &Workspace, idea: &Idea, cx: &mut Context<WorkspaceView>) -> AnyElement {
+fn review_row(state: &Workspace, idea: &Idea, control: bool, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let id = SharedString::from(format!("idea-review-{}", idea.id));
     let reply = Reply::new(state, &idea.id, "review of the result".to_owned(), cx);
@@ -636,7 +643,7 @@ fn review_row(state: &Workspace, idea: &Idea, cx: &mut Context<WorkspaceView>) -
                 .child(div().text_color(theme.cyan).child("Ready for review")),
         )
         .children(button)
-        .child(approve);
+        .children(control.then_some(approve));
     div().flex().flex_col().child(row).children(sent).into_any_element()
 }
 
@@ -682,7 +689,7 @@ pub fn rows_top(
     let family = own(state, idea);
     let plan = idea.id == crate::ideas::PLAN;
     if !plan && crate::board_view::awaiting_review(view, state, &idea.id, cx) {
-        rows.push(review_row(state, idea, cx));
+        rows.push(review_row(state, idea, !crate::nucleus::watch_only(view, cx), cx));
     }
     if !plan {
         rows.extend(
@@ -1630,12 +1637,12 @@ mod tests {
         assert_eq!(labels(&question_menu(None, None, "Which tone?", None)), ["Copy Question"]);
         let done = Event::Done { step: "preview".into() };
         assert_eq!(
-            labels(&idea_item_menu("theme", &done, "Color preview", Some("note theme".into()), Some(&reply))),
+            labels(&idea_item_menu("theme", &done, "Color preview", Some("note theme".into()), Some(&reply), true)),
             ["Reply…", "Complete Step", "Mention in Chat", "-", "Copy Text"]
         );
         let cleared = Event::Unblocked { blocker: "colors".into() };
         assert_eq!(
-            labels(&idea_item_menu("theme", &cleared, "No colors", None, Some(&reply))),
+            labels(&idea_item_menu("theme", &cleared, "No colors", None, Some(&reply), true)),
             ["Reply…", "Clear Blocker", "-", "Copy Text"]
         );
     }

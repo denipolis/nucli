@@ -562,7 +562,7 @@ pub fn idea_menu(view: &WorkspaceView, idea: &str, cx: &App) -> Vec<menu::Item> 
     if !items.is_empty() {
         items.push(menu::Item::Separator);
     }
-    for (choice, label) in picks(open, idea.checking()) {
+    for (choice, label) in picks(open, idea.checking()).into_iter().filter(|_| local) {
         let id = idea.id.clone();
         items.push(menu::action(label, move |view, _, cx| pick(view, &id, choice, cx)));
     }
