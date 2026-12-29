@@ -1529,7 +1529,8 @@ pub(crate) fn answer_then(
     else {
         return;
     };
-    let title = format!("{} · {}", asked.idea, asked.text);
+    let named = view.state(cx).and_then(|state| state.nucleus.ideas.iter().find(|item| item.id == idea));
+    let title = format!("{} · {}", named.map_or(idea, |item| item.title()), asked.text);
     let options = if initial < asked.options.len() { asked.options.clone() } else { Vec::new() };
     let files = asked.files.clone();
     crate::answer::dialog(view, &title, (&options, &files), initial, window, cx, move |view, reply, cx| {
