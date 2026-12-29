@@ -978,6 +978,10 @@ impl AgentKind {
         matches!(self.agent().conversation, ConversationId::Assigned(_))
     }
 
+    pub fn reports_status(self) -> bool {
+        matches!(self, AgentKind::Claude | AgentKind::Codex | AgentKind::Agy)
+    }
+
     pub fn switches_conversations(self) -> bool {
         self == AgentKind::Pi
             || matches!(self.agent().conversation, ConversationId::Reported | ConversationId::LookedUp)

@@ -637,7 +637,8 @@ impl Session {
     }
 
     pub fn working(&self) -> bool {
-        is_working(self.is_running(), self.activity, self.output_age())
+        let told = self.remote.is_some() || self.agent().is_some_and(|agent| agent.kind.reports_status());
+        is_working(self.is_running(), self.activity, self.output_age().filter(|_| !told))
     }
 
     pub fn is_agent_at_work(&self) -> bool {
