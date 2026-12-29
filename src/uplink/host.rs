@@ -320,13 +320,32 @@ fn project_of(request: &Request) -> Option<&str> {
     }
 }
 
-fn announce_resumed(outbox: &Outbox, conversation: &str, cx: &mut App) {
+fn resumed(conversation: &str, cx: &App) -> Option<String> {
     let store = store::store(cx).read(cx);
     let found = store.sessions.iter().find(|(_, session)| {
         let session = session.read(cx);
         session.is_running() && session.conversation.as_deref() == Some(conversation)
     });
-    let Some(tab) = found.map(|(id, _)| id.clone()) else { return };
+    found.map(|(id, _)| id.clone())
+}
+
+pub(super) fn resume(found: history::Conversation, root: &Path, cx: &mut App) -> Response {
+    let (store, workspace) = (store::store(cx), workspace_of(root, cx));
+    if !store.read(cx).windows.contains_key(&workspace) {
+        return failed(super::act::CLOSED);
+    }
+    if resumed(&found.id, cx).is_some() {
+        return Response::Done;
+    }
+    let launcher = Launcher::Resume(found);
+    match store.update(cx, |store, cx| store.open_tab(&workspace, root, launcher, None, cx)) {
+        Some(_) => Response::Done,
+        None => failed(super::NOT_STARTED),
+    }
+}
+
+fn announce_resumed(outbox: &Outbox, conversation: &str, cx: &mut App) {
+    let Some(tab) = resumed(conversation, cx) else { return };
     if let Some(uplink) = super::uplink(cx) {
         uplink.update(cx, |uplink, cx| uplink.push_catalogs(true, cx));
     }
@@ -658,15 +677,11 @@ impl Uplink {
                             return;
                         };
                         let conversation = found.id.clone();
-                        let workspace = workspace_of(&root, cx);
-                        let told = outbox.clone();
-                        let shown = actions::in_window(&workspace, cx, move |view, window, cx| {
-                            actions::launch(view, &root, Launcher::Resume(found), window, cx);
-                            reply(&told, Response::Done);
-                            cx.defer(move |cx| announce_resumed(&told, &conversation, cx));
-                        });
-                        if !shown {
-                            reply(&outbox, failed(super::act::CLOSED));
+                        let response = resume(found, &root, cx);
+                        let done = response == Response::Done;
+                        reply(&outbox, response);
+                        if done {
+                            announce_resumed(&outbox, &conversation, cx);
                         }
                     });
                 })

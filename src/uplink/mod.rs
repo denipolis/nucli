@@ -53,6 +53,7 @@ const NEARBY: usize = 64;
 const CALM: Duration = Duration::from_secs(1);
 const NOT_OPENED: &str = "The tab did not open";
 const NOT_THERE: &str = "This project is not open on that computer any more.";
+const NOT_STARTED: &str = "The program could not be started on that computer.";
 
 pub struct UplinkHandle(pub Entity<Uplink>);
 
@@ -1285,7 +1286,7 @@ impl Uplink {
             },
         };
         let opened = store_entity.update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx));
-        let Some(tab) = opened else { return Err("The program could not be started on that computer.".into()) };
+        let Some(tab) = opened else { return Err(NOT_STARTED.into()) };
         self.push_catalogs(true, cx);
         if let Some(link) = self.links.get(&key) {
             link.outbox.send(&Message::Opened { tab });
