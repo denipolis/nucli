@@ -698,7 +698,10 @@ A device is added once, on any computer that controls the network. The other mem
   - `done` and `enter` take the marked role. Closing the dialog or `esc` before a choice lets the device only watch.
   - A phone is never controlled, so it has only the second and the last role. The phone shows its own role and cannot change it: that is done on a computer.
 - **Which network**: a device without a network joins that of the other one. When neither has one, the computer whose link was used starts it, and without a link the one that connects. When both are in different networks, one of them has to leave its network first, and the dialog says so.
-- **Devices paired with Nucli 2.41 or older** keep working as they did, each only with this computer and with view or control, under **Paired before the network**. The check there adds all of them, those that could only view with a role that controls nothing; one that runs an older Nucli joins as soon as it runs this version.
+- **Devices paired with Nucli 2.41 or older** keep working as they did, each only with this computer and with view or control, under **Paired before the network**. They never join by themselves.
+  - While at least one of them could join, a line under the title bar names them (`tower and studio know only this computer. Join them into one network.`). `Look` opens the question in Settings › Uplink; the cross hides the line for good for these devices. `nucli computers` says `paired only with this computer` for each.
+  - The check opens a question before anything changes: every device with its role, which can be changed or set to `Leave out`, and a sentence for each right that is new or ends (`tower will also work on studio.`, `studio will no longer see this computer.`). A device that could only view starts with a role that controls nothing. `Join` carries it out.
+  - A device joins only while it is online and lets this computer control it. Otherwise its row gives the reason (`studio lets this computer only watch. Add this computer from studio.`), and it stays as it is. One that runs an older Nucli joins as soon as it runs this version.
 
 ### The network
 

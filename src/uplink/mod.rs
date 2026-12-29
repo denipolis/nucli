@@ -8,6 +8,7 @@ pub mod lost;
 mod members;
 pub mod nucleus;
 pub mod page;
+mod outside;
 #[cfg(test)]
 mod paired;
 pub mod pairing;
@@ -160,6 +161,7 @@ pub struct Uplink {
     pub note: Option<String>,
     pub news: Vec<(String, String)>,
     dialing: HashMap<Key, Dialing>,
+    pub(crate) plan: Option<outside::Plan>,
     watchers: Vec<Watcher>,
     pub mirrors: HashMap<String, Target>,
     outboxes: Arc<Mutex<HashMap<Key, Outbox>>>,
@@ -232,6 +234,7 @@ impl Uplink {
             note: None,
             news: Vec::new(),
             dialing: HashMap::new(),
+            plan: None,
             watchers: Vec::new(),
             mirrors: HashMap::new(),
             outboxes: Default::default(),
@@ -1237,6 +1240,9 @@ impl Uplink {
         self.sync_remotes(&key, cx);
         self.back_online(&key, cx);
         self.update_mirrors(&key, cx);
+        if self.device(&key).is_some_and(|device| !device.member) {
+            self.greet_member(key, cx);
+        }
         cx.notify();
     }
 

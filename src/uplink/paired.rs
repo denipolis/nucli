@@ -2465,6 +2465,61 @@ fn an_agent_that_already_runs_on_another_computer_goes_on_an_idea_here(cx: &mut 
 }
 
 #[gpui::test]
+fn old_pairs_join_only_after_a_question_and_never_through_a_watcher(cx: &mut TestAppContext) {
+    let pair = Pair::new(Refuses::Nothing, cx);
+    shed(cx, &pair);
+    pair.uplink.update(cx, |uplink, cx| {
+        let there = Identity::generate();
+        let (key, sign) = (there.public, Signer::new(&there).sign);
+        let link = uplink.links.remove(&pair.key).unwrap();
+        uplink.links.insert(key, link);
+        let device = |name: &str, key: Key, access| Device {
+            key: wire::encode_key(&key),
+            sign: sign.clone(),
+            name: name.into(),
+            os: "linux".into(),
+            access,
+            ..Default::default()
+        };
+        uplink.roster.devices =
+            vec![device("Shed", key, super::Access::View), device("Tower", [9; 32], super::Access::Control)];
+        let shed = uplink.roster.devices[0].key.clone();
+        let tower = uplink.roster.devices[1].key.clone();
+        let set = |uplink: &mut Uplink, control: bool| {
+            let catalog = uplink.links[&key].catalog.as_deref().unwrap().clone();
+            let link = uplink.links.get_mut(&key).unwrap();
+            link.catalog = Some(std::sync::Arc::new(Catalog { control, ..catalog }));
+        };
+
+        set(uplink, false);
+        uplink.plan_join(cx);
+        assert_eq!(uplink.plan, Some(vec![(shed.clone(), None), (tower.clone(), None)]));
+        uplink.plan_role(&shed, Some(Role::Both), cx);
+        uplink.join_planned(cx);
+        assert!(uplink.note.take().unwrap().contains("Shed lets this computer only watch"));
+        assert!(uplink.roster.network.is_none() && uplink.roster.devices.iter().all(|device| device.invited.is_none()));
+        uplink.roster.devices[0].invited = Some(Role::Both);
+        uplink.greet_member(key, cx);
+        assert!(uplink.roster.network.is_none());
+        uplink.roster.devices[0].invited = None;
+
+        set(uplink, true);
+        assert!(uplink.roster.network.is_none());
+        uplink.plan_join(cx);
+        assert_eq!(uplink.plan, Some(vec![(shed.clone(), Some(Role::Controlled)), (tower, None)]));
+        uplink.plan_role(&shed, None, cx);
+        uplink.join_planned(cx);
+        assert!(uplink.roster.network.is_none() && uplink.plan.is_none());
+        uplink.plan_join(cx);
+        uplink.join_planned(cx);
+        let network = uplink.roster.network.as_ref().unwrap();
+        assert_eq!(network.members().count(), 2);
+        assert_eq!(network.member(&shed).unwrap().role, Role::Controlled);
+        assert_eq!(uplink.outside().count(), 1);
+    });
+}
+
+#[gpui::test]
 fn an_agent_of_another_computer_has_a_place_here_without_an_open_project(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);

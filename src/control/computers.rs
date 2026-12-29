@@ -457,11 +457,13 @@ fn overview(cx: &App) -> Vec<String> {
     for Computer { key, device } in computers(cx) {
         let name = slug(&device.name);
         let Some(catalog) = uplink.links.get(&key).and_then(|link| link.catalog.as_ref()) else {
-            lines.push(format!("{name} · {} · {}", device.os, clock(device.seen)));
+            let alone = if device.member { "" } else { " · paired only with this computer" };
+            lines.push(format!("{name} · {} · {}{alone}", device.os, clock(device.seen)));
             lines.extend(crate::standby::lines(&device.key, cx));
             continue;
         };
         let mut parts = vec![name, device.os.clone(), "online".into()];
+        parts.extend((!device.member).then(|| "paired only with this computer".to_string()));
         if catalog.shut() {
             parts.push("not open to other computers".into());
         } else if !catalog.control {

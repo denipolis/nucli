@@ -33,6 +33,8 @@ pub struct Device {
     pub member: bool,
     pub invited: Option<Role>,
     pub closed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
 }
 
 impl Device {

@@ -26,7 +26,7 @@ const PICK: f32 = 248.0;
 
 type Toggle = Rc<dyn Fn(bool, &mut App)>;
 
-fn with_uplink(cx: &mut App, change: impl FnOnce(&mut Uplink, &mut Context<Uplink>)) {
+pub(super) fn with_uplink(cx: &mut App, change: impl FnOnce(&mut Uplink, &mut Context<Uplink>)) {
     if let Some(uplink) = super::uplink(cx) {
         uplink.update(cx, change);
     }
@@ -135,7 +135,7 @@ fn role_menu(key: String, os: String, current: Role) -> impl Fn(&App) -> Vec<men
     }
 }
 
-fn pick(
+pub(super) fn pick(
     id: &SharedString,
     label: &'static str,
     items: impl Fn(&App) -> Vec<menu::Item> + 'static,
@@ -361,6 +361,7 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     let (members, outside): (Vec<Device>, Vec<Device>) =
         uplink.roster.devices.clone().into_iter().partition(|device| device.member);
     let (own, joined) = (uplink.role(), uplink.roster.network.is_some() && !members.is_empty());
+    let plan = uplink.plan.clone();
     let (me, doubt) = (uplink.me().to_string(), uplink.roster.doubt());
     let connect = icon("uplink-add", icons::ADD, "Add a device to the network", &theme)
         .on_click(cx.listener(|view, _, window, cx| super::pairing::show(view, window, cx)));
@@ -395,13 +396,17 @@ pub fn render(view: &mut WorkspaceView, sheet: &mut Sheet, window: &mut Window, 
     if outside.is_empty() {
         return;
     }
-    let all = icon("uplink-invite", icons::CHECK, "Add all of them to the network", &theme)
-        .on_click(cx.listener(|_, _, _, cx| with_uplink(cx, |uplink, cx| uplink.invite_all(cx))));
+    if let Some(plan) = plan {
+        sheet.heading("Join them into one network", Vec::new());
+        return super::outside::question(sheet, plan, cx);
+    }
+    let all = icon("uplink-invite", icons::CHECK, "Join them into one network", &theme)
+        .on_click(cx.listener(|_, _, _, cx| with_uplink(cx, |uplink, cx| uplink.plan_join(cx))));
     sheet.heading("Paired before the network", vec![all.into_any_element()]);
     sheet.text(
         match outside.iter().any(|device| device.invited.is_some()) {
             true => "They join as soon as they are online with this version of Nucli.",
-            false => "They work as before, each only with this computer. The check adds all of them to the network; those that could only view here get no control.",
+            false => "They work as before, each only with this computer. The check shows what each of them would do in the network, before anything changes.",
         },
         theme.muted,
     );

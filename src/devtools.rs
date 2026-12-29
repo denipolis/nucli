@@ -72,7 +72,11 @@ fn uplink(line: &str, cx: &mut App) {
                 uplink.add_again(key, cx);
             }
         }
-        "invite" => uplink.invite_all(cx),
+        "invite" => {
+            uplink.plan_join(cx);
+            uplink.join_planned(cx);
+        }
+        "plan" => uplink.plan_join(cx),
         "here" => {
             let (name, path) = rest.split_once(' ').unwrap_or((rest, ""));
             let Some(key) = uplink.roster.devices.iter().find(|device| device.name == name).and_then(|device| device.public()) else { return };

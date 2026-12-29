@@ -3,13 +3,19 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use super::{pairing, uplink};
+use super::{outside, pairing, uplink};
 use crate::settings_view::button as settings_button;
 use crate::theme::Theme;
 use crate::window::WorkspaceView;
 use crate::{icons, ui};
 
-fn line(id: String, text: String, buttons: Vec<AnyElement>, close: Stateful<Div>, theme: &Theme) -> AnyElement {
+pub(super) fn line(
+    id: String,
+    text: String,
+    buttons: Vec<AnyElement>,
+    close: Stateful<Div>,
+    theme: &Theme,
+) -> AnyElement {
     let close = close
         .px(px(6.0))
         .text_color(theme.muted)
@@ -50,7 +56,7 @@ pub fn strips(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyE
         line(format!("uplink-news-{index}"), text, Vec::new(), close, &theme)
     });
     let own: Vec<AnyElement> = own.collect();
-    strip(view, cx).into_iter().chain(own).collect()
+    strip(view, cx).into_iter().chain(outside::strip(view, cx)).chain(own).collect()
 }
 
 fn strip(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Option<AnyElement> {

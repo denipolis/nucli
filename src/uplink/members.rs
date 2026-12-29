@@ -62,19 +62,6 @@ impl Uplink {
         self.follow(turn, None, cx);
     }
 
-    pub fn invite_all(&mut self, cx: &mut Context<Self>) {
-        let keys: Vec<(Key, Role)> = self
-            .roster
-            .devices
-            .iter()
-            .filter(|device| !device.member && !device.blocked)
-            .filter_map(|device| Some((device.public()?, network::first_role(device))))
-            .collect();
-        for (key, role) in keys {
-            self.invite(&key, role, cx);
-        }
-    }
-
     pub fn set_role(&mut self, key: &str, role: Role, cx: &mut Context<Self>) -> Result<(), String> {
         let turn = self.roster.set_role(key, role)?;
         self.follow(turn, None, cx);
@@ -236,7 +223,10 @@ impl Uplink {
         let Some(device) = self.device(&key) else { return };
         match (device.member, device.invited) {
             (true, _) => self.tell_network(None),
-            (_, Some(role)) if self.links.get(&key).is_some_and(|link| !link.hello.sign.is_empty()) => {
+            (_, Some(role))
+                if self.links.get(&key).is_some_and(|link| !link.hello.sign.is_empty())
+                    && self.lets_in(&key, &device.os) == Some(true) =>
+            {
                 let name = self.shared.hello.lock().map(|hello| hello.name.clone()).unwrap_or_default();
                 let turn = self.roster.admit(&wire::encode_key(&key), role, &name);
                 self.follow(turn, None, cx);
