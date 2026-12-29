@@ -631,6 +631,36 @@ fn review_row(state: &Workspace, idea: &Idea, cx: &mut Context<WorkspaceView>) -
     div().flex().flex_col().child(row).children(sent).into_any_element()
 }
 
+fn agents_section(
+    view: &WorkspaceView,
+    state: &Workspace,
+    note: &Note,
+    family: &[&Idea],
+    rows: &mut Vec<AnyElement>,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let mut listed = std::collections::HashSet::new();
+    let agents: Vec<&&Idea> = family
+        .iter()
+        .filter(|member| {
+            member.tab.as_ref().is_some_and(|tab| view.store(cx).session(tab).is_some() && listed.insert(tab))
+        })
+        .collect();
+    if section(note, "Agents", agents.len(), None, rows, cx) {
+        for member in agents {
+            let Some(tab) = &member.tab else { continue };
+            let agent = Agent {
+                key: member.id.clone(),
+                tab,
+                idea: Some(&member.id),
+                progress: member.progress(),
+                depth: crate::ideas::ancestors(&state.nucleus.ideas, member).count().saturating_sub(1),
+            };
+            rows.extend(agent_rows(view, state, agent, cx));
+        }
+    }
+}
+
 pub fn rows_top(
     view: &WorkspaceView,
     state: &Workspace,
@@ -649,6 +679,7 @@ pub fn rows_top(
         rows.extend(
             summary(&family).map(|text| div().truncate().text_color(theme.muted).child(text).into_any_element()),
         );
+        agents_section(view, state, note, &family, rows, cx);
     }
     let needs = needs_rows(view, state, &family, cx);
     if plan {
@@ -751,26 +782,6 @@ pub fn rows_bottom(
     let Some(idea) = of_note(state, note).filter(|idea| idea.id != crate::ideas::PLAN) else { return };
     let theme = ui::theme(cx);
     let family = own(state, idea);
-    let mut listed = std::collections::HashSet::new();
-    let agents: Vec<&&Idea> = family
-        .iter()
-        .filter(|member| {
-            member.tab.as_ref().is_some_and(|tab| view.store(cx).session(tab).is_some() && listed.insert(tab))
-        })
-        .collect();
-    if section(note, "Agents", agents.len(), None, rows, cx) {
-        for member in agents {
-            let Some(tab) = &member.tab else { continue };
-            let agent = Agent {
-                key: member.id.clone(),
-                tab,
-                idea: Some(&member.id),
-                progress: member.progress(),
-                depth: crate::ideas::ancestors(&state.nucleus.ideas, member).count().saturating_sub(1),
-            };
-            rows.extend(agent_rows(view, state, agent, cx));
-        }
-    }
     let results = idea.results();
     if section(note, "Results", results.len(), None, rows, cx) {
         checked_rows(view, state, idea, idea, rows, false, cx);
@@ -1128,7 +1139,12 @@ pub fn work_rows(
 ) {
     let Some(card) = of_note(state, note) else { return };
     let theme = ui::theme(cx);
-    rows.extend(text_rows(view, state, card, 0, cx));
+    let below = rows.len() > 1;
+    rows.extend(
+        text_rows(view, state, card, 0, cx)
+            .enumerate()
+            .map(|(index, row)| div().when(below && index == 0, |this| this.mt(px(6.0))).child(row).into_any_element()),
+    );
     let items = crate::ideas::shown(&state.nucleus.ideas, &card.id);
     let mut marks = Vec::new();
     let review =
