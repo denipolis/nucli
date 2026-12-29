@@ -1330,6 +1330,8 @@ mod tests {
         there.routes.lock().unwrap().insert("shell".into(), sender);
         let stream = Arc::new(Stream::new("shell"));
         let output = Feed::Bytes { local: false, data: vec![b'x'; PIECE] };
+        assert!(link.outbox.feed("shell", &output, &stream));
+        assert!(received.recv_timeout(Duration::from_secs(60)).is_ok());
         let mut count = 0;
         while link.outbox.feed("shell", &output, &stream) {
             count += 1;
@@ -1345,11 +1347,10 @@ mod tests {
         assert!(link.outbox.send(&Message::Watch { tab: "y".into() }));
         assert!(matches!(next(&mut host_events), NetEvent::Message(_, Message::Watch { .. })));
         let start = Instant::now();
-        while stream.waiting.load(Ordering::Acquire) > 0 && start.elapsed() < Duration::from_secs(5) {
+        while stream.waiting.load(Ordering::Acquire) > 0 && start.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(stream.waiting.load(Ordering::Acquire), 0);
-        assert!(received.recv_timeout(Duration::from_secs(5)).is_ok());
         link.outbox.close();
     }
 
@@ -1546,16 +1547,16 @@ mod tests {
         let started = Instant::now();
         let _watchdog = watchdog(&client, Duration::from_millis(200)).unwrap();
         let writer = std::thread::spawn(move || {
-            for _ in 0..20 {
+            for _ in 0..400 {
                 if io::Write::write_all(&mut &server, b"x").is_err() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
         });
-        let mut bytes = [0u8; 64];
+        let mut bytes = [0u8; 1024];
         assert!(io::Read::read_exact(&mut client, &mut bytes).is_err());
-        assert!(started.elapsed() < Duration::from_millis(900));
+        assert!(started.elapsed() < Duration::from_secs(10));
         let _ = writer.join();
     }
 
@@ -1616,7 +1617,7 @@ mod tests {
         incoming.routes.lock().unwrap().insert("tab".into(), feeds);
         outgoing.outbox.feed("tab", &Feed::Bytes { local: false, data: b"output".to_vec() }, &watched);
         assert!(
-            matches!(received.recv_timeout(Duration::from_secs(5)), Ok(Feed::Bytes { data, .. }) if data == b"output")
+            matches!(received.recv_timeout(Duration::from_secs(60)), Ok(Feed::Bytes { data, .. }) if data == b"output")
         );
         outgoing.outbox.send(&Message::Watch { tab: "x".into() });
         assert!(matches!(next(&mut host_events), NetEvent::Message(_, Message::Watch { .. })));

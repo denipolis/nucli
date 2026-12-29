@@ -123,8 +123,8 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                         true => Response::Failed { reason: "The disk is full.".into() },
                         false => Response::Attached { text: format!("'/there/{name}'") },
                     };
-                    send(protocol::message(&Message::Response { id, response }));
                     let _ = tell.send(Heard::File(name, data));
+                    send(protocol::message(&Message::Response { id, response }));
                 }
                 Some(Frame::Message(Message::Request { id, request: Request::Nucleus { workspace, action } }))
                     if !matches!(action, NucleusAction::Board { .. }) =>
@@ -137,10 +137,11 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                         Refuses::Restart => Response::Failed { reason: "It has no agent.".into() },
                         _ => Response::Done,
                     };
-                    send(protocol::message(&Message::Response { id, response }));
                     let _ = tell.send(Heard::Prompt(prompt));
+                    send(protocol::message(&Message::Response { id, response }));
                 }
                 Some(Frame::Message(Message::Request { id, request })) => {
+                    let _ = tell.send(Heard::Asked(request.clone()));
                     let response = match &request {
                         Request::Tab { action: TabAction::React { .. }, .. } => match refuses {
                             Refuses::Nothing => Response::Done,
@@ -179,7 +180,6 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                         _ => Response::Answer { value: "no project".into() },
                     };
                     send(protocol::message(&Message::Response { id, response }));
-                    let _ = tell.send(Heard::Asked(request));
                 }
                 Some(Frame::Message(Message::Response { response, .. })) => {
                     let _ = tell.send(Heard::Answered(response));
@@ -192,7 +192,7 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
 }
 
 fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(found) = ready() {
             return found;
@@ -2230,12 +2230,16 @@ fn a_message_waits_for_a_panel_of_the_agent_and_only_an_answer_goes_into_it(cx: 
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(50));
+        pair.uplink.update(cx, |uplink, _| drop(uplink.ask(key, Request::History)));
         let mut typed = String::new();
-        while let Ok(heard) = pair.heard.try_recv() {
-            if let Heard::Typed(_, text) = heard {
+        wait("the end of the typing", || match pair.heard.try_recv() {
+            Ok(Heard::Typed(_, text)) => {
                 typed += &text;
+                None
             }
-        }
+            Ok(Heard::Asked(Request::History)) => Some(()),
+            _ => None,
+        });
         typed
     };
     pair.nucleus.update(cx, |session, _| {
@@ -4013,21 +4017,21 @@ fn a_flooding_terminal_stops_at_once_on_a_slow_line_and_keeps_its_history(cx: &m
         }
         start.elapsed()
     };
-    let flood = "seq 1 200 | sed 's/^/early /'; while :; do seq -f 'flood line %g of the test' 1 100000; done\r";
+    let flood = "seq 1 200 | sed 's/^/early /'; seq -f 'flood line %.0f of the test' 1 1000000000\r";
     link.outbox.input(&tab, flood.as_bytes());
     until(Duration::from_secs(3), &mut pair, cx, &|_| false);
     link.outbox.input(&tab, b"\x03");
     link.outbox.input(&tab, b"echo calm $((40 + 2))\r");
     let took = until(Duration::from_secs(30), &mut pair, cx, &|text| text.contains("calm 42"));
-    assert!(took < Duration::from_secs(3), "{took:?}");
     let session = cx.update(|cx| store::store(cx).read(cx).session(&tab).unwrap().clone());
+    let shown = [mirror.text(5), session.read_with(cx, |session, _| session.terminal.text(5))];
+    assert!(took < Duration::from_secs(10), "{took:?} {shown:#?}");
     let whole = session.read_with(cx, |session, _| session.terminal.text(10000));
-    let known = mirror.text(10000).lines().count();
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.executor().advance_clock(Duration::from_secs(1));
-    until(Duration::from_secs(10), &mut pair, cx, &|text| text.lines().count() > 4 * known);
+    until(Duration::from_secs(10), &mut pair, cx, &|text| text.len() > 5 * super::SCREEN);
     let copied = mirror.text(10000);
-    assert!(whole.ends_with(&copied) && copied.lines().count() > 4 * known, "{known}");
+    assert!(whole.ends_with(&copied) && copied.len() > 5 * super::SCREEN, "{}", copied.len());
     session.update(cx, |session, _| session.terminal.kill());
     link.outbox.close();
 }

@@ -1177,12 +1177,15 @@ mod tests {
     #[test]
     fn a_mirror_attached_during_a_full_screen_program_gets_the_shell_back() {
         let (mut terminal, _events) = run("/bin/sh", &[]);
-        terminal
-            .write(b"printf 'nucli-history\\n'; printf '\\033[?1049h\\033[2Jfull'; sleep 1; printf '\\033[?1049l'\r");
+        terminal.write(
+            b"printf 'nucli-history\\n'; printf '\\033[?1049h\\033[2Jfu%s' ll; read -r _; printf '\\033[?1049l'\r",
+        );
         wait_for(&terminal, "full");
         let size = GridSize { cols: 80, rows: 24, cell_width: 8.0, cell_height: 16.0 };
         let (mirror, _mirror_events, feeds) = Terminal::mirror(size, CursorStyle::default(), Box::new(|_| true));
         terminal.watch(Box::new(move |feed| feeds.send(feed.clone()).is_ok()), COPY);
+        wait_for(&mirror, "full");
+        terminal.write(b"\r");
         let start = std::time::Instant::now();
         while !screen(&mirror).contains("nucli-history") || mirror.screen_lines() != terminal.screen_lines() {
             assert!(
