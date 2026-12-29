@@ -37,7 +37,8 @@ struct Computer {
 
 fn git(folder: &Path, args: &[&str]) {
     let done = std::process::Command::new("git")
-        .args(["-c", "user.name=Mira", "-c", "user.email=mira@example.com", "-c", "commit.gpgsign=false"])
+        .args(["-c", "user.name=Mira", "-c", "user.email=mira@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(folder)
         .output()
