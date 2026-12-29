@@ -295,7 +295,7 @@ pub fn hidden(program: &str) -> Command {
 
 pub fn request(url: &str, headers: &[String], body: Option<&str>) -> Option<Value> {
     let mut command = hidden("curl");
-    command.args(["-sSf", "-m", "10", "-H", "@-"]);
+    command.args(["-sSf", "--no-location", "-m", "10", "-H", "@-"]);
     if let Some(body) = body {
         command.args(["-H", "Content-Type: application/json", "--data-binary", body]);
     }
