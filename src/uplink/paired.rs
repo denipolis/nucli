@@ -3501,7 +3501,7 @@ fn menus_of_another_computer_offer_what_belongs_here(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let store = store::store(cx).read(cx);
         assert!(store.workspace(&home).unwrap().project(&beds).is_none());
-        assert_eq!(store.workspace(&orchard).unwrap().project(&beds).unwrap().tabs, [rake.clone()]);
+        assert_eq!(store.workspace(&orchard).unwrap().project(&beds).unwrap().tabs, std::slice::from_ref(&rake));
     });
 }
 

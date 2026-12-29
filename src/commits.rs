@@ -271,7 +271,7 @@ pub(crate) fn commit_menu(panel: &Entity<CommitsPanel>, commit: &Commit, control
     let hash = commit.hash.as_str();
     let copies = vec![
         menu::copy("Copy Hash", hash),
-        menu::copy("Copy Short Hash", hash.get(..7).unwrap_or(&hash)),
+        menu::copy("Copy Short Hash", hash.get(..7).unwrap_or(hash)),
         menu::copy("Copy Message", commit.subject.clone()),
     ];
     if !control {

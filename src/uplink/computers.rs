@@ -235,7 +235,7 @@ pub fn open_project(view: &mut WorkspaceView, window: &mut Window, cx: &mut Cont
                     remote_actions::add_here(view, key, raw.clone(), cx)
                 })
                 .subtitle(project.path.clone())
-                .place(Some(Elsewhere::online(&device.name)).filter(|_| !own))
+                .place((!own).then(|| Elsewhere::online(&device.name)))
                 .keywords(vec![device.name.clone()])
                 .glyph(icons::FOLDER, project.color.map(|color| color.color(theme.dark))),
             );

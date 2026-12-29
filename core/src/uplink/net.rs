@@ -793,7 +793,10 @@ fn ask(
     shared.post(NetEvent::Approve { key, hello: hello.clone(), sas, invites, answer });
     let access = answered.recv_timeout(APPROVAL).ok().flatten()?;
     let start = Instant::now();
-    while !invites {
+    loop {
+        if invites {
+            break;
+        }
         match agreed.recv_timeout(Duration::from_millis(100)) {
             Ok(()) => break,
             Err(RecvTimeoutError::Timeout) if start.elapsed() < APPROVAL && answered.try_recv().is_err() => {}
