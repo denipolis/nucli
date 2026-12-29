@@ -580,7 +580,9 @@ pub fn idea_menu(view: &WorkspaceView, idea: &str, cx: &App) -> Vec<menu::Item> 
             confirm_remove(view, gone.clone(), window, cx)
         }));
     }
-    items.push(menu::Item::Separator);
+    if !matches!(items.last(), None | Some(menu::Item::Separator)) {
+        items.push(menu::Item::Separator);
+    }
     items.push(menu::copy("Copy Text", idea.title()));
     items
 }
