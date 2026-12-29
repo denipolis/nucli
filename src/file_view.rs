@@ -1319,6 +1319,7 @@ fn tab_strip(
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |view, _, window, cx| {
+                        window.prevent_default();
                         close_tab(view, &middle_project, &middle_file, window, cx);
                     }),
                 )

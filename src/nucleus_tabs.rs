@@ -257,7 +257,10 @@ pub fn render(view: &WorkspaceView, window: &mut Window, cx: &mut Context<Worksp
             )))
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |view, _, window, cx| nucleus::close_tab(view, &middle, window, cx)),
+                cx.listener(move |view, _, window, cx| {
+                    window.prevent_default();
+                    nucleus::close_tab(view, &middle, window, cx)
+                }),
             )
         })
     };

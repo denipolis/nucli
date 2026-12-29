@@ -153,7 +153,10 @@ pub fn terminal_panel(
                     }))
                     .on_mouse_down(
                         MouseButton::Middle,
-                        cx.listener(move |view, _, window, cx| close_terminal(view, &middle_id, window, cx)),
+                        cx.listener(move |view, _, window, cx| {
+                            window.prevent_default();
+                            close_terminal(view, &middle_id, window, cx)
+                        }),
                     )
                     .on_mouse_down(
                         MouseButton::Right,
