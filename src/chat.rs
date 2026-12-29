@@ -80,6 +80,7 @@ pub struct Sent {
     held: bool,
     uploading: bool,
     codex: Option<CodexSubmission>,
+    origin: Option<Box<(Sent, Vec<PathBuf>)>>,
 }
 
 impl Sent {
@@ -94,6 +95,7 @@ impl Sent {
             held: false,
             uploading: false,
             codex: None,
+            origin: None,
         }
     }
 
@@ -111,6 +113,7 @@ impl Sent {
     }
 
     fn placed(self, files: &[PathBuf], there: &[String], notes: &Notes) -> Sent {
+        let origin = Some(Box::new((self.clone(), files.to_vec())));
         let (images, paths) = there.split_at(self.images.len());
         let images = images.iter().map(|path| PathBuf::from(unquote(path))).collect();
         let told = files.iter().zip(paths);
@@ -118,7 +121,7 @@ impl Sent {
         let notes: Notes = told.collect();
         let files = noted(&listed(paths, &notes), &notes);
         let text = [self.text, files].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
-        Sent { text, images, ..self }
+        Sent { text, images, origin, ..self }
     }
 
     pub fn taken_by(&self, message: &Message) -> bool {
@@ -1624,7 +1627,14 @@ impl Session {
         cx.notify();
     }
 
-    fn take_back(&mut self, mut sent: Vec<Sent>, cx: &mut Context<Self>) {
+    fn take_back(&mut self, sent: Vec<Sent>, cx: &mut Context<Self>) {
+        let mut files = Vec::new();
+        let own = |mut sent: Sent| {
+            let Some(origin) = sent.origin.take() else { return sent };
+            files.extend(origin.1);
+            origin.0
+        };
+        let mut sent: Vec<Sent> = sent.into_iter().map(own).collect();
         for sent in &mut sent {
             let (reactions, text) = lifted(&sent.text);
             sent.text = self.chat.learn(&text, self.remote.is_none());
@@ -1640,6 +1650,7 @@ impl Session {
             composer.clear(cx);
             composer.insert(&text, cx);
         });
+        self.attach(files, cx);
         let count = self.chat.rows.len() + self.chat.outgoing.len();
         self.chat.relist(count);
         cx.notify();
@@ -5763,6 +5774,7 @@ mod tests {
             held: false,
             uploading: false,
             codex: None,
+            origin: None,
         };
         let now = |text: &str| Message { at: Some(std::time::SystemTime::now()), ..Message::new(Role::User, text) };
         assert_eq!(sent("look").typed(), "look\n\n/tmp/nucli-paste/a/image.png");

@@ -401,6 +401,17 @@ fn a_running_agent_gets_a_message_with_all_its_files_or_not_at_all(cx: &mut Test
         let Some(Heard::Typed(tab, text)) = heard.last() else { panic!("{heard:?}") };
         assert_eq!(tab, "nucleus");
         assert!(text.contains("'/there/tour.mp4'\r\r/there/beds.png"), "{text:?}");
+        wait("message typed", || {
+            pair.pump(cx);
+            cx.executor().advance_clock(Duration::from_secs(1));
+            pair.nucleus.update(cx, |session, cx| {
+                session.chat.outgoing.iter_mut().for_each(|sent| sent.at = 1);
+                session.chat.reached = Some((2, Some(3)));
+                session.return_unsent(cx);
+                session.chat.outgoing.is_empty().then_some(())
+            })
+        });
+        pair.is_back("Compare the beds", cx);
     }
 }
 
