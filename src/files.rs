@@ -260,12 +260,10 @@ impl FilesPanel {
         }
         self.decorating = true;
         let root = self.root.clone();
-        let progress = store::begin_progress("git status", cx);
         let decorated = Backend::of(&self.workspace, &root, cx).ask::<Scan>(Query::Decorations, cx);
         cx.spawn(async move |this, cx| {
             let answer = decorated.await;
             let _ = this.update(cx, |panel, cx| {
-                store::finish_progress(progress, cx);
                 panel.decorating = false;
                 let Some(found) = answer else { return };
                 let scan = panel.scans.entry(root.clone()).or_default();

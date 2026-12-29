@@ -19,6 +19,7 @@ use super::protocol::{
 use super::roster::Roster;
 use super::wire::{self, Identity, Key, Mode};
 use super::{Link, Uplink, UplinkHandle};
+use crate::persist::View;
 use crate::session::{Kind, Session};
 use crate::settings::{Settings, SettingsError};
 use crate::store;
@@ -1860,4 +1861,50 @@ fn a_tab_in_two_windows_answers_in_the_one_used_last(cx: &mut TestAppContext) {
     assert_eq!(shower(Some(&garden), cx), Some(garden));
     assert_eq!(shower(Some(&home), cx), Some(home.clone()));
     assert_eq!(shower(Some("elsewhere"), cx), Some(home));
+}
+
+#[gpui::test]
+fn commits_of_another_computer_are_read_again_only_after_a_git_change_in_sight(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    shed(cx, &pair);
+    let path = super::place::path(&pair.key, "/work/beds");
+    cx.update(|cx| {
+        store::store(cx).update(cx, |store, _| {
+            let state = store.workspace_mut(&home).unwrap();
+            state.projects = vec![store::Project::new(path.clone())];
+            state.selected = Some(crate::persist::Selected::Project(path.clone()));
+        });
+        crate::docks_view::show(View::Commits, cx);
+    });
+    cx.add_window_view(|window, cx| crate::window::WorkspaceView::new(home.clone(), window, cx));
+    let mut reads = |revision: u64, commits: Option<u64>, cx: &mut TestAppContext| {
+        pair.uplink.update(cx, |uplink, cx| {
+            let mut known = Catalog::clone(uplink.links[&pair.key].catalog.as_ref().unwrap());
+            (known.projects[0].revision, known.projects[0].commits) = (revision, commits);
+            uplink.receive_catalog(pair.key, known, cx);
+        });
+        let until = Instant::now() + Duration::from_millis(300);
+        let mut count = 0;
+        while Instant::now() < until {
+            pair.pump(cx);
+            cx.update(|cx| assert!(store::store(cx).read(cx).progress.is_empty()));
+            let log =
+                |heard: &Heard| matches!(heard, Heard::Asked(Request::Query { query, .. }) if query["query"] == "log");
+            count += pair.heard.try_iter().filter(log).count();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        count
+    };
+    assert!(reads(1, Some(1), cx) > 0);
+    assert_eq!(reads(2, Some(1), cx), 0);
+    assert_eq!(reads(3, Some(2), cx), 1);
+    cx.update(|cx| crate::docks_view::show(View::Files, cx));
+    assert_eq!((reads(4, Some(3), cx), reads(5, Some(4), cx)), (0, 0));
+    cx.update(|cx| crate::docks_view::show(View::Commits, cx));
+    assert_eq!((reads(5, Some(4), cx), reads(6, Some(4), cx)), (1, 0));
+    assert_eq!((reads(6, None, cx), reads(7, None, cx)), (1, 1));
+    let seen = offered(&pair, cx);
+    let held = cx.update(|cx| store::store(cx).read(cx).commit_revision(&path));
+    assert_eq!(seen.projects.iter().find(|project| project.computer.is_some()).unwrap().commits, Some(held));
 }

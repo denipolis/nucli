@@ -333,6 +333,8 @@ pub struct RemoteProject {
     pub muted: bool,
     pub revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub commits: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<DiffStat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,

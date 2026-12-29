@@ -98,12 +98,10 @@ impl ChangesPanel {
         }
         self.loading = true;
         let root = self.root.clone();
-        let progress = store::begin_progress("git status", cx);
         let asked = self.backend.ask::<Option<Status>>(Query::Status, cx);
         cx.spawn(async move |this, cx| {
             let answer = asked.await;
             let _ = this.update(cx, |panel, cx| {
-                store::finish_progress(progress, cx);
                 panel.loading = false;
                 if let Some(status) = answer {
                     panel.cache.insert(root.clone(), status.clone());
