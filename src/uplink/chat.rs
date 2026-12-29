@@ -27,6 +27,7 @@ const PICTURES: usize = 8388608;
 const LATER: usize = 32768;
 const FEW: usize = 64;
 const NEAR: usize = 64;
+const SETTLED: u64 = 4000;
 const YEAR: Duration = Duration::from_secs(366 * 86400);
 
 fn millis(time: SystemTime) -> u64 {
@@ -731,6 +732,36 @@ pub fn tick(cx: &mut gpui::App) {
             tell_waiting(session, cx);
         });
     }
+}
+
+pub fn arrived(session: &mut Session, now: u64, cx: &mut Context<Session>) -> bool {
+    let Some(last) = session.last_sent() else { return false };
+    match session.chat.reached {
+        Some((asked, answered)) if asked >= last => {
+            return answered.is_some_and(|answered| now.saturating_sub(answered) >= SETTLED);
+        }
+        _ => session.chat.reached = Some((now, None)),
+    }
+    let Some(remote) = session.remote.clone() else { return false };
+    cx.spawn(async move |session, cx| {
+        let answered = cx.update(|cx| {
+            let request = Request::Tab { tab: remote.tab, action: TabAction::Unknown };
+            super::uplink(cx).map(|uplink| uplink.update(cx, |uplink, _| uplink.ask(remote.key, request)))
+        });
+        let answer = match answered {
+            Some(answered) => answered.await.ok(),
+            None => None,
+        };
+        let lost = |reason: &str| [super::OFFLINE, super::LOST].contains(&reason);
+        let there = answer.is_some_and(|answer| !matches!(answer, Response::Failed { reason } if lost(&reason)));
+        let _ = session.update(cx, |session, _| {
+            if session.chat.reached == Some((now, None)) {
+                session.chat.reached = there.then(|| (now, Some(crate::terminal::now_ms())));
+            }
+        });
+    })
+    .detach();
+    false
 }
 
 pub fn tell_waiting(session: &mut Session, cx: &mut gpui::App) {

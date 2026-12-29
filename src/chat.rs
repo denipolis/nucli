@@ -360,6 +360,7 @@ pub struct Chat {
     noted: Vec<(Option<crate::uplink::wire::Key>, Sent)>,
     releasing: bool,
     pub told: Vec<String>,
+    pub reached: Option<(u64, Option<u64>)>,
     codex_screen: Vec<String>,
     codex_queue: Vec<String>,
     codex_error: Option<String>,
@@ -1420,6 +1421,7 @@ impl Session {
             || self.chat.tasks.busy()
             || !self.is_running()
             || self.is_offline()
+            || self.remote.is_some() && !crate::uplink::chat::arrived(self, now, cx)
         {
             return;
         }
@@ -1445,6 +1447,11 @@ impl Session {
         self.clear_prompt(&unsent);
         self.chat.unsent = Some("not delivered, it is back in the input");
         self.take_back(unsent, cx);
+    }
+
+    pub(crate) fn last_sent(&self) -> Option<u64> {
+        let own = self.chat.outgoing.iter().filter(|sent| !sent.held);
+        own.chain(self.chat.noted.iter().map(|(_, sent)| sent)).map(|sent| sent.at).max()
     }
 
     fn dequeue_key(&self) -> Option<&'static [u8]> {

@@ -339,6 +339,38 @@ fn a_message_comes_back_whole_when_the_other_computer_cannot_start_its_nucleus(c
 }
 
 #[gpui::test]
+fn a_message_on_a_slow_line_is_not_called_lost_before_the_other_computer_had_it(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let key = pair.key;
+    pair.uplink.update(cx, |uplink, cx| uplink.receive_catalog(key, catalog("nucleus", true), cx));
+    let looks = |pair: &Pair, cx: &mut TestAppContext| {
+        pair.nucleus.update(cx, |session, cx| {
+            session.return_unsent(cx);
+            (session.chat.outgoing.len(), session.composer(cx).read(cx).text.clone())
+        })
+    };
+    let waits = (1, String::new());
+    pair.nucleus.update(cx, |session, _| {
+        let mut sent = crate::chat::Sent::new("Rake the beds");
+        sent.at = 1;
+        session.chat.outgoing = vec![sent];
+    });
+    assert_eq!(looks(&pair, cx), waits);
+    let asked = Heard::Asked(Request::Tab { tab: "nucleus".into(), action: TabAction::Unknown });
+    let answered = |pair: &mut Pair, cx: &mut TestAppContext| {
+        wait("answer", || {
+            pair.pump(cx);
+            pair.nucleus.read_with(cx, |session, _| session.chat.reached.filter(|reached| reached.1.is_some()))
+        })
+    };
+    answered(&mut pair, cx);
+    assert!(pair.heard.try_iter().any(|heard| heard == asked));
+    assert_eq!(looks(&pair, cx), waits);
+    pair.nucleus.update(cx, |session, _| session.chat.reached = Some((2, Some(3))));
+    assert_eq!(looks(&pair, cx), (0, "Rake the beds".into()));
+}
+
+#[gpui::test]
 fn a_running_agent_gets_a_message_with_all_its_files_or_not_at_all(cx: &mut TestAppContext) {
     for refuses in [Refuses::Nothing, Refuses::Files] {
         let mut pair = Pair::new(refuses, cx);
