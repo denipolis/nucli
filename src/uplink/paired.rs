@@ -2707,6 +2707,53 @@ fn old_pairs_join_only_after_a_question_and_never_through_a_watcher(cx: &mut Tes
 }
 
 #[gpui::test]
+fn only_the_file_that_was_named_is_kept(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let path = pair.folder.join("pond.png");
+    std::fs::write(&path, b"picture").unwrap();
+    let sent = crate::kept::keep_all(vec![(None, path)]).unwrap().remove(0);
+    let kept = crate::kept::place(&sent);
+    let mut fetch = |file: crate::kept::Attached, cx: &mut TestAppContext| {
+        std::fs::remove_dir_all(kept.parent().unwrap()).unwrap();
+        let (key, done) = (pair.key, std::rc::Rc::new(std::cell::RefCell::new(None)));
+        let told = done.clone();
+        cx.spawn(async move |mut cx| {
+            let brought = crate::kept::bring(file, Some(key), &mut cx).await;
+            *told.borrow_mut() = Some(brought);
+        })
+        .detach();
+        wait("the file", || {
+            pair.pump(cx);
+            done.borrow_mut().take()
+        })
+    };
+    assert_eq!(fetch(sent.clone(), cx).as_ref(), Ok(&kept));
+    let other = crate::kept::Attached { id: "a".repeat(32), ..sent.clone() };
+    assert!(fetch(other, cx).unwrap_err().contains("a different file"));
+    assert!(!kept.exists());
+}
+
+#[gpui::test]
+fn questions_with_more_files_than_fit_are_refused(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    shed(cx, &pair);
+    pair.idea(&["add", "beds", "Rake the beds", "--tab", "rake0001"], cx).unwrap();
+    let (tab, _) = pair.tells(cx);
+    let mut asks = |question: usize, count: usize| {
+        let file = |index| json!({ "id": format!("{question:016x}{index:016x}"), "name": "a.md", "size": 100 << 20 });
+        let files: Vec<Value> = (0..count).map(file).collect();
+        let args = ["idea", "ask", "beds", &format!("tool{question}"), "Which rake?"];
+        ask(&mut pair, json!({ "kind": "idea", "tab": tab, "args": args, "files": files }), cx)
+    };
+    assert!(matches!(asks(1, 12), Response::Answer { .. }));
+    let full = asks(2, 12);
+    assert!(matches!(&full, Response::Failed { reason } if reason.contains("2 GB")), "{full:?}");
+    assert!(matches!(asks(1, 12), Response::Answer { .. }));
+    assert!(matches!(asks(2, 0), Response::Answer { .. }));
+}
+
+#[gpui::test]
 fn the_files_of_a_question_come_along_from_the_computer_of_the_agent(cx: &mut TestAppContext) {
     let mut pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);

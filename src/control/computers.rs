@@ -130,6 +130,9 @@ pub fn from_guest(mirror: &str, args: &[String], cx: &mut App) -> Answer {
     }
     match args.first().map(String::as_str) {
         Some("idea" | "review") => {
+            if let Err(reason) = crate::kept::accept(args, cx) {
+                return done(Err(reason));
+            }
             let answer = run(Some(mirror), &args[0], &args[1..], cx);
             cx.defer(crate::kept::gather);
             answer

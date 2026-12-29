@@ -21,6 +21,7 @@ const LASTS: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 const AGAIN: Duration = Duration::from_secs(30);
 const LARGEST: u64 = 100 * 1024 * 1024;
 const MOST: usize = 12;
+const ROOM: u64 = 2 * 1024 * 1024 * 1024;
 const DRAWN: usize = 200;
 const FILE: &str = "--file";
 const OPTION_FILE: &str = "--option-file";
@@ -60,6 +61,12 @@ fn plain_name(path: &Path) -> String {
     name.chars().map(|letter| if odd(letter) { '_' } else { letter }).collect()
 }
 
+fn identify(path: &Path, name: &str) -> std::io::Result<(String, u64)> {
+    let mut hash = Sha256::new_with_prefix(format!("{name}\0"));
+    let size = std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+    Ok((hash.finalize().iter().take(16).map(|byte| format!("{byte:02x}")).collect(), size))
+}
+
 fn keep(path: &Path) -> Result<Attached, String> {
     let named = path.display();
     let meta = path.metadata().map_err(|_| format!("There is no file {named}."))?;
@@ -75,9 +82,7 @@ fn keep(path: &Path) -> Result<Attached, String> {
     std::fs::create_dir_all(root()).map_err(failed)?;
     let stored = || -> std::io::Result<Attached> {
         std::fs::copy(path, &copy)?;
-        let mut hash = Sha256::new_with_prefix(format!("{name}\0"));
-        let size = std::io::copy(&mut std::fs::File::open(&copy)?, &mut hash)?;
-        let id: String = hash.finalize().iter().take(16).map(|byte| format!("{byte:02x}")).collect();
+        let (id, size) = identify(&copy, &name)?;
         let reader = image::ImageReader::open(&copy)?.with_guessed_format()?;
         let (width, height) = reader.into_dimensions().unwrap_or_default();
         let file = Attached { id, name: name.clone(), size, width, height, ..Default::default() };
@@ -167,6 +172,23 @@ fn in_ideas(store: &Store) -> impl Iterator<Item = &Attached> {
     store.workspaces.iter().filter(|state| state.host.is_none()).flat_map(|state| all(&state.nucleus.ideas))
 }
 
+fn fits<'a>(known: impl Iterator<Item = &'a Attached>, new: &'a [Attached]) -> bool {
+    let Some(from) = new.first().map(|file| &file.from) else { return true };
+    let files: HashSet<_> =
+        known.filter(|file| file.from == *from).chain(new).map(|file| (&file.id, file.size.min(LARGEST))).collect();
+    files.iter().map(|(_, size)| size).sum::<u64>() <= ROOM
+}
+
+pub fn accept(args: &[String], cx: &App) -> Result<(), String> {
+    match fits(in_ideas(store::store(cx).read(cx)), &parted(args).1) {
+        true => Ok(()),
+        false => Err(format!(
+            "The computer with this idea already keeps {} GB of files from yours. Ask without files, or the user removes old ideas there.",
+            ROOM / 1024 / 1024 / 1024
+        )),
+    }
+}
+
 pub fn elsewhere(path: &str, cx: &App) -> Option<Attached> {
     let found = in_ideas(store::store(cx).read(cx)).find(|file| file.from.is_some() && file.place() == path)?;
     (!place(found).is_file()).then(|| found.clone())
@@ -205,15 +227,15 @@ async fn download(file: Attached, owner: Option<Key>, cx: &mut AsyncApp) -> Resu
         cx.update(|cx| crate::uplink::files::fetch(key, Path::new(FOLDER), &file.place(), file.size.min(LARGEST), cx));
     let fetched = fetched.await?;
     let stored = cx.background_executor().spawn(async move {
-        let stored = keep(&fetched);
+        let stored = match identify(&fetched, &file.name) {
+            Ok((id, _)) if id == file.id => keep(&fetched).map(|_| place(&file)),
+            _ => Err("The other computer sent a different file.".into()),
+        };
         let _ = std::fs::remove_file(&fetched);
         let _ = fetched.parent().map(std::fs::remove_dir);
         stored
     });
-    match stored.await? {
-        found if found.id == file.id => Ok(place(&file)),
-        _ => Err("The other computer sent a different file.".into()),
-    }
+    stored.await
 }
 
 pub fn shown(path: &str, cx: &App) -> Option<Attached> {
@@ -267,6 +289,7 @@ pub enum Look {
 pub struct Kept {
     pictures: RefCell<HashMap<String, Look>>,
     coming: HashMap<String, Shared<Task<Result<PathBuf, String>>>>,
+    drawing: Arc<futures::lock::Mutex<()>>,
 }
 
 impl Global for Kept {}
@@ -288,8 +311,8 @@ pub fn look(file: &Attached, owner: Option<Key>, cx: &App) -> Look {
         let id = file.id.clone();
         let look = match bring(file, owner, cx).await {
             Ok(path) => {
+                let _alone = drawing.lock().await;
                 let drawn = cx.background_executor().spawn(async move { nucli_core::viz_media::large_picture(&path) });
-    drawing: Arc<futures::lock::Mutex<()>>,
                 drawn.await.map_or_else(|| Look::Failed("No preview".into(), Instant::now()), Look::Picture)
             }
             Err(reason) => Look::Failed(reason, Instant::now()),
@@ -311,7 +334,6 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("nucli-kept-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
         folder
-                let _alone = drawing.lock().await;
     }
 
     #[test]
@@ -345,6 +367,25 @@ mod tests {
         let args = joined(words("ask garden"), vec![file.clone(), odd], Some(&[7; 32]));
         let sent = Attached { from: Some(wire::encode_key(&[7; 32])), ..file };
         assert_eq!(parted(&args), (words("ask garden"), vec![sent]));
+    }
+
+    #[test]
+    fn the_files_of_one_computer_have_a_limit() {
+        let file = |id: usize, size: u64, from: &str| Attached {
+            id: format!("{id:032x}"),
+            name: "a.md".into(),
+            size,
+            from: Some(from.into()),
+            ..Default::default()
+        };
+        let known: Vec<_> = (0..20).map(|id| file(id, LARGEST, "shed")).collect();
+        let fits = |new: &[Attached]| super::fits(known.iter(), new);
+        let small = ROOM - 20 * LARGEST;
+        assert!(fits(&[]) && fits(&known[..2]) && fits(&[file(20, small, "shed")]));
+        assert!(!fits(&[file(20, small + 1, "shed")]) && !fits(&[file(20, u64::MAX, "shed")]));
+        assert!(!fits(&[file(20, small, "shed"), file(21, 1, "shed")]));
+        assert!(fits(&[file(20, LARGEST, "barn")]));
+        assert!(!super::fits([file(0, 0, "shed")].iter().chain(&known), &[file(20, LARGEST, "shed")]));
     }
 
     #[test]
