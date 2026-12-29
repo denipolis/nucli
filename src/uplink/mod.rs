@@ -1150,7 +1150,7 @@ impl Uplink {
             if !flag.load(Ordering::Acquire) || outbox.is_closed() {
                 return false;
             }
-            if outbox.feed(&id, feed) {
+            if outbox.feed(&id, feed, &flag) {
                 return true;
             }
             flag.store(false, Ordering::Release);

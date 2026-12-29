@@ -252,6 +252,7 @@ impl Shared {
 
 enum Parcel {
     Talk(Vec<u8>),
+    Feed(Vec<u8>, Arc<AtomicBool>),
     File(Vec<u8>),
 }
 
@@ -259,6 +260,7 @@ enum Parcel {
 pub struct Outbox {
     sender: Sender<Parcel>,
     queued: Arc<AtomicUsize>,
+    feeds: Arc<AtomicUsize>,
     files: Arc<AtomicUsize>,
     session: Arc<SessionState>,
 }
@@ -292,16 +294,24 @@ impl Outbox {
         data.chunks(PIECE).all(|piece| self.push(protocol::input(tab, piece)))
     }
 
-    pub fn feed(&self, tab: &str, feed: &Feed) -> bool {
-        if self.queued.load(Ordering::Acquire) >= BACKLOG {
+    pub fn feed(&self, tab: &str, feed: &Feed, watched: &Arc<AtomicBool>) -> bool {
+        if self.feeds.load(Ordering::Acquire) >= BACKLOG {
             return false;
         }
         match feed {
-            Feed::Bytes { local, data } if data.len() > PIECE => data
-                .chunks(PIECE)
-                .all(|piece| self.push(protocol::feed(tab, &Feed::Bytes { local: *local, data: piece.to_vec() }))),
-            _ => self.push(protocol::feed(tab, feed)),
+            Feed::Bytes { local, data } if data.len() > PIECE => data.chunks(PIECE).all(|piece| {
+                self.push_feed(protocol::feed(tab, &Feed::Bytes { local: *local, data: piece.to_vec() }), watched)
+            }),
+            _ => self.push_feed(protocol::feed(tab, feed), watched),
         }
+    }
+
+    fn push_feed(&self, frame: Vec<u8>, watched: &Arc<AtomicBool>) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        self.feeds.fetch_add(frame.len(), Ordering::AcqRel);
+        self.sender.send(Parcel::Feed(frame, watched.clone())).is_ok()
     }
 
     fn push(&self, frame: Vec<u8>) -> bool {
@@ -382,7 +392,7 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
     }
     session.received();
     let (sender, parcels) = channel::<Parcel>();
-    let outbox = Outbox { sender, queued: Arc::default(), files: Arc::default(), session };
+    let outbox = Outbox { sender, queued: Arc::default(), feeds: Arc::default(), files: Arc::default(), session };
     let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     shared.post(NetEvent::Connected(Connection {
@@ -398,15 +408,20 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
     std::thread::spawn(move || {
         let ping = protocol::message(&Message::Ping);
         let interval = if fast { FAST_PING } else { PING };
-        let (mut talk, mut files) = (VecDeque::new(), VecDeque::new());
+        let (mut talk, mut feeds, mut files) =
+            (VecDeque::new(), VecDeque::<(Vec<u8>, Arc<AtomicBool>)>::new(), VecDeque::new());
         while !writing.is_closed() {
-            let parcel = match talk.is_empty() && files.is_empty() {
+            let parcel = match talk.is_empty() && feeds.is_empty() && files.is_empty() {
                 true => parcels.recv_timeout(interval),
                 false => parcels.try_recv().map_err(|_| RecvTimeoutError::Timeout),
             };
             match parcel {
                 Ok(Parcel::Talk(frame)) => {
                     talk.push_back(frame);
+                    continue;
+                }
+                Ok(Parcel::Feed(frame, watched)) => {
+                    feeds.push_back((frame, watched));
                     continue;
                 }
                 Ok(Parcel::File(frame)) => {
@@ -416,8 +431,12 @@ fn start(link: Channel, address: SocketAddr, initiator: bool, shared: &Arc<Share
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            while let Some((frame, _)) = feeds.pop_front_if(|(_, watched)| !watched.load(Ordering::Acquire)) {
+                writing.feeds.fetch_sub(frame.len(), Ordering::AcqRel);
+            }
             let next = match talk.pop_front() {
                 Some(frame) => Some((frame, &writing.queued)),
+                None if !feeds.is_empty() => feeds.pop_front().map(|(frame, _)| (frame, &writing.feeds)),
                 None => files.pop_front().map(|frame| (frame, &writing.files)),
             };
             let (frame, level) = next.map_or_else(|| (ping.clone(), None), |(frame, level)| (frame, Some(level)));
@@ -1136,6 +1155,41 @@ mod tests {
     }
 
     #[test]
+    fn a_flood_of_terminal_text_holds_up_no_message_and_ends_with_the_watching() {
+        let (host, mut host_events) = node("host");
+        let (guest, mut guest_events) = node("guest");
+        host.trusted.lock().unwrap().insert(guest.identity.public);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        dial(host.identity.public, vec![address.to_string()], address.port(), &guest);
+        let (socket, address) = listener.accept().unwrap();
+        incoming(socket, address, &host);
+        let NetEvent::Connected(link) = next(&mut guest_events) else { panic!("guest not connected") };
+        let NetEvent::Connected(there) = next(&mut host_events) else { panic!("host not connected") };
+        let (sender, received) = channel();
+        there.routes.lock().unwrap().insert("shell".into(), sender);
+        let watched = Arc::new(AtomicBool::new(true));
+        let output = Feed::Bytes { local: false, data: vec![b'x'; PIECE] };
+        let mut count = 0;
+        while link.outbox.feed("shell", &output, &watched) {
+            count += 1;
+        }
+        assert!(count >= BACKLOG / PIECE && link.outbox.quiet());
+        assert!(link.outbox.send(&Message::Watch { tab: "x".into() }));
+        assert!(matches!(next(&mut host_events), NetEvent::Message(_, Message::Watch { .. })));
+        assert!(received.try_iter().count() < count);
+        watched.store(false, Ordering::Release);
+        assert!(link.outbox.send(&Message::Watch { tab: "y".into() }));
+        assert!(matches!(next(&mut host_events), NetEvent::Message(_, Message::Watch { .. })));
+        let start = Instant::now();
+        while link.outbox.feeds.load(Ordering::Acquire) > 0 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(link.outbox.feeds.load(Ordering::Acquire), 0);
+        link.outbox.close();
+    }
+
+    #[test]
     fn duplicate_connection_keeps_the_original_file_transfer_alive() {
         let (host, mut host_events) = node("host");
         let (guest, mut guest_events) = node("guest");
@@ -1357,9 +1411,10 @@ mod tests {
         let NetEvent::Connected(incoming) = next(&mut host_events) else { panic!("host not connected") };
         assert!(outgoing.initiator && !incoming.initiator);
 
+        let watched = Arc::new(AtomicBool::new(true));
         let (feeds, received) = channel();
         incoming.routes.lock().unwrap().insert("tab".into(), feeds);
-        outgoing.outbox.feed("tab", &Feed::Bytes { local: false, data: b"output".to_vec() });
+        outgoing.outbox.feed("tab", &Feed::Bytes { local: false, data: b"output".to_vec() }, &watched);
         assert!(
             matches!(received.recv_timeout(Duration::from_secs(5)), Ok(Feed::Bytes { data, .. }) if data == b"output")
         );
