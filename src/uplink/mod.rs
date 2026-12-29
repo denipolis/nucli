@@ -978,10 +978,13 @@ impl Uplink {
         if store.session(&tab).is_some() {
             return tab;
         }
-        let relayed = self.mirrors.iter().find(|(id, target)| {
+        let mut relayed = self.mirrors.iter().filter(|(id, target)| {
             target.tab == tab && store.workspaces.iter().any(|state| !state.closed && state.project_of(id).is_some())
         });
-        relayed.map(|(id, _)| id.clone()).unwrap_or(tab)
+        match (relayed.next(), relayed.next()) {
+            (Some((id, _)), None) => id.clone(),
+            _ => tab,
+        }
     }
 
     fn message(&mut self, conn: u64, mut message: Message, cx: &mut Context<Self>) {
