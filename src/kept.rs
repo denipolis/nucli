@@ -144,6 +144,7 @@ pub fn keep_all(wanted: Wanted) -> Result<Vec<Attached>, String> {
 
 pub fn joined(args: Vec<String>, files: Vec<Attached>, from: Option<&Key>) -> Vec<String> {
     let mut args = parted(&args).0;
+    args.retain(|word| sent(word).is_none());
     for file in files.into_iter().filter(Attached::valid).take(MOST) {
         let file = Attached { from: from.map(wire::encode_key), ..file };
         if let Ok(text) = serde_json::to_string(&file) {
@@ -153,12 +154,15 @@ pub fn joined(args: Vec<String>, files: Vec<Attached>, from: Option<&Key>) -> Ve
     args
 }
 
+fn sent(word: &str) -> Option<Attached> {
+    serde_json::from_str(word).ok().filter(Attached::valid)
+}
+
 pub fn parted(args: &[impl AsRef<str>]) -> (Vec<String>, Vec<Attached>) {
     let (mut rest, mut files) = (Vec::new(), Vec::new());
     let mut words = args.iter().map(AsRef::as_ref).peekable();
     while let Some(word) = words.next() {
-        let file = words.peek().filter(|_| word == FILE).and_then(|text| serde_json::from_str::<Attached>(text).ok());
-        match file.filter(Attached::valid) {
+        match words.peek().filter(|_| word == FILE).and_then(|text| sent(text)) {
             Some(file) => {
                 words.next();
                 files.push(file);
@@ -371,7 +375,10 @@ mod tests {
         let odd = Attached { name: "../a.md".into(), ..file.clone() };
         let args = joined(words("ask garden"), vec![file.clone(), odd], Some(&[7; 32]));
         let sent = Attached { from: Some(wire::encode_key(&[7; 32])), ..file };
-        assert_eq!(parted(&args), (words("ask garden"), vec![sent]));
+        assert_eq!(parted(&args), (words("ask garden"), vec![sent.clone()]));
+        let own = |from: &str| serde_json::to_string(&Attached { from: Some(from.into()), ..sent.clone() }).unwrap();
+        let nested = [words("ask garden --file --file --file"), vec![own("barn"), own("shed"), own("tower")]].concat();
+        assert_eq!(parted(&joined(nested, vec![sent.clone()], Some(&[7; 32]))).1, [sent]);
     }
 
     #[test]
