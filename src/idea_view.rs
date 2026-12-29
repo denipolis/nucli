@@ -839,6 +839,7 @@ pub fn described(
         failed: session.failed().is_some(),
         background: session.background,
         limited,
+        offline: session.is_offline(),
         worked: session.since.elapsed().unwrap_or_default(),
         countdown,
         finished: session.notice.as_ref().map(|(_, time)| *time),
@@ -850,10 +851,16 @@ pub fn described(
     let program = session.running_agent.clone().or_else(|| session.agent.map(|kind| kind.command().to_string()));
     let profile = session.agent_label().map(String::from).or(program);
     let model = info.and_then(|info| info.model.clone()).or_else(|| session.model.clone());
-    let project = state.project_of(tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
+    let project = crate::uplink::computers::project_name(state, tab, session);
     let computer = crate::uplink::computers::runs_on(state, session);
-    let branch = session.worktree.as_ref().map(|tree| tree.branch.clone()).or_else(|| computer.clone());
-    let details = second_line(profile.as_deref(), model.as_deref(), None, branch.as_deref());
+    let own = session.own_branch().map(String::from);
+    let branch = own.clone().or_else(|| computer.clone());
+    let details = second_line(profile.as_deref(), model.as_deref(), None, own.as_deref());
+    let details = match &computer {
+        Some(name) if session.is_offline() => format!("{name}, offline · {details}"),
+        Some(name) => format!("{name} · {details}"),
+        None => details,
+    };
     let second = second_line(profile.as_deref(), model.as_deref(), Some(&words), branch.as_deref());
     let summary = second_line(profile.as_deref(), model.as_deref(), Some(&words), computer.as_deref());
     let started = info.and_then(|info| info.started).unwrap_or(session.started);
@@ -867,12 +874,13 @@ pub fn described(
         limits.join(" ")
     });
     let tooltip: Vec<String> = [
-        ("tab", Some(tab.to_string())),
+        ("tab", Some(crate::uplink::plain_id(tab).to_string())),
         ("idea", idea.map(String::from)),
         ("profile", profile),
         ("model", model),
         ("project", project),
-        ("branch", branch),
+        ("computer", computer),
+        ("branch", own),
         ("status", Some(words)),
         ("started", Some(crate::limit::until(started))),
         ("context", context),
@@ -908,6 +916,7 @@ struct Moment {
     failed: bool,
     background: bool,
     limited: Option<SystemTime>,
+    offline: bool,
     worked: Duration,
     countdown: Option<Duration>,
     finished: Option<SystemTime>,
@@ -923,6 +932,7 @@ fn status_words(moment: &Moment) -> String {
         (_, Activity::Working) => format!("working {}", nucli_core::chips::duration(moment.worked.as_secs())),
         _ if moment.failed => "failed".into(),
         _ if let Some(at) = moment.limited => crate::limit::status(at),
+        _ if moment.offline => "offline".into(),
         _ if moment.background => "background tasks running".into(),
         _ if moment.attention => {
             moment.finished.map_or_else(|| "done".into(), |time| format!("done {}", crate::history::relative_age(time)))
@@ -1736,6 +1746,7 @@ mod tests {
             failed: false,
             background: false,
             limited: None,
+            offline: false,
             worked: Duration::from_secs(250),
             countdown: None,
             finished: None,
@@ -1786,6 +1797,7 @@ mod tests {
             failed: false,
             background: false,
             limited: Some(reset),
+            offline: false,
             worked: Duration::ZERO,
             countdown: Some(Duration::from_secs(82)),
             finished: None,

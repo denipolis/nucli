@@ -357,7 +357,28 @@ impl Uplink {
                 link.outbox.send(&Message::Hello(hello.clone()));
             }
         }
+        self.recall_led(cx);
         cx.notify();
+    }
+
+    fn recall_led(&mut self, cx: &mut Context<Self>) {
+        let store = store::store(cx);
+        let known = store.read(cx).led.iter().filter(|led| store.read(cx).session(&led.tab).is_none());
+        let known = known.filter_map(|led| Some((led.tab.clone(), led.workspace.clone(), led.seen.clone()?)));
+        for (id, workspace, seen) in known.collect::<Vec<_>>() {
+            let Some(key) = self.key_of(&id).filter(|key| !self.links.contains_key(key)) else { continue };
+            let path = place::path(&key, &seen.project);
+            self.add_mirror(key, seen, place::name(&path), cx);
+            store.update(cx, |store, cx| {
+                let Some(state) = store.workspace_mut(&workspace).filter(|state| !state.closed) else { return };
+                let project = state.projects.iter_mut().find(|project| project.path == path);
+                let project = project.unwrap_or(&mut state.scratch);
+                if !project.tabs.contains(&id) {
+                    project.tabs.push(id);
+                }
+                cx.notify();
+            });
+        }
     }
 
     fn announce(&mut self) {
@@ -1333,6 +1354,16 @@ impl Uplink {
                 .find(|project| project.path == meta.project)
                 .map(|project| project.name.clone())
                 .unwrap_or_default();
+            self.add_mirror(key, meta, project, cx);
+        }
+    }
+
+    fn add_mirror(&mut self, key: Key, meta: RemoteTab, project: String, cx: &mut Context<Self>) {
+        let (tab, id) = (meta.id.as_str(), mirror_id(&key, &meta.id));
+        let store_entity = store::store(cx);
+        {
+            let link = self.links.get(&key);
+            let control = link.and_then(|link| link.catalog.as_ref()).is_some_and(|catalog| catalog.control);
             let remote = Remote {
                 key,
                 device: self.device_name(&key),
@@ -1341,10 +1372,12 @@ impl Uplink {
                 root: meta.project.clone(),
                 cwd: meta.cwd.clone(),
                 branch: meta.branch.clone(),
+                worktree: meta.worktree.clone(),
                 changes: meta.changes,
                 led: meta.supervised,
-                online: self.links.contains_key(&key),
-                control: catalog.control,
+                computer: meta.computer.clone(),
+                online: link.is_some(),
+                control,
             };
             let outboxes = self.outboxes.clone();
             let remote_tab = tab.to_string();
@@ -1541,14 +1574,18 @@ pub fn remote_tab(store: &store::Store, session: &Session, workspace: &str, cx: 
         supervised: session.led(),
         parent: session.subagent.as_ref().map(|link| plain_id(&link.parent).to_string()),
         idle: session.rested(),
+        worktree: session.own_branch().map(String::from),
         ..Default::default()
     }
 }
 
+fn computer_named(key: &Key, devices: &[Device]) -> String {
+    let key = wire::encode_key(key);
+    devices.iter().find(|device| device.key == key).map(|device| device.name.clone()).unwrap_or_default()
+}
+
 fn computer_of(project: &store::Project, devices: &[Device]) -> Option<String> {
-    let key = wire::encode_key(&project.away()?);
-    let device = devices.iter().find(|device| device.key == key);
-    Some(device.map(|device| device.name.clone()).unwrap_or_default())
+    project.away().map(|key| computer_named(&key, devices))
 }
 
 fn agent_launchers(settings: &settings::Settings) -> Vec<RemoteLauncher> {
@@ -1629,7 +1666,8 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
             for id in project.tabs.iter().chain(&project.terminals) {
                 let Some(entity) = store.session(id) else { continue };
                 let session = entity.read(cx);
-                if session.remote.is_some() != project.away().is_some() || !shared(id, cx) {
+                let elsewhere = session.remote.as_ref().map(|remote| remote.key);
+                if elsewhere != project.away() && !(project.is_scratch() && elsewhere.is_some()) || !shared(id, cx) {
                     continue;
                 }
                 any = true;
@@ -1637,7 +1675,7 @@ fn catalog(device: &Device, devices: &[Device], cx: &App) -> Catalog {
                     project: project_key(&project.path),
                     changes: store.diffstats.get(&project.path).copied().filter(|stat| stat.files > 0),
                     panel: project.terminals.contains(id),
-                    computer: computer_of(project, devices),
+                    computer: elsewhere.map(|key| computer_named(&key, devices)),
                     ..remote_tab(store, session, &workspace.name, cx)
                 });
             }

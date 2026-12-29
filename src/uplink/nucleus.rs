@@ -94,7 +94,25 @@ pub fn share(workspace: &Workspace, store: &Store, cx: &App) -> RemoteNucleus {
     }
 }
 
+fn name_tabs(log: &mut [crate::ideas::Entry], name: impl Fn(&str) -> String) {
+    let actor = |actor: &mut Actor| {
+        if let Actor::Tab(tab) = actor {
+            *tab = name(tab);
+        }
+    };
+    for entry in log {
+        actor(&mut entry.by);
+        match &mut entry.event {
+            Event::Message { to, .. } => actor(to),
+            Event::Child { tab, .. } => *tab = name(tab),
+            _ => {}
+        }
+    }
+}
+
 fn idea_out(idea: &Idea) -> RemoteIdea {
+    let mut log = idea.log.clone();
+    name_tabs(&mut log, |tab| super::plain_id(tab).to_string());
     let check = match &idea.check {
         Some(Check::Pending) => Some(RemoteCheck { item: idea.title().to_string(), reason: None }),
         _ => idea
@@ -106,14 +124,14 @@ fn idea_out(idea: &Idea) -> RemoteIdea {
         title: idea.title.clone(),
         text: idea.text.clone(),
         summary: idea.summary.clone(),
-        tab: idea.tab.clone(),
+        tab: idea.tab.as_deref().map(|tab| super::plain_id(tab).to_string()),
         status: idea.status,
         color: idea.color,
         note: idea.note.clone(),
         hidden: idea.hidden,
         parked: idea.parked,
         parent: idea.parent.clone(),
-        log: idea.log.clone(),
+        log,
         check,
         same: false,
     }
@@ -121,19 +139,7 @@ fn idea_out(idea: &Idea) -> RemoteIdea {
 
 pub(crate) fn idea_in(idea: &RemoteIdea, key: &Key) -> Idea {
     let mut log = idea.log.clone();
-    let actor = |actor: &mut Actor| {
-        if let Actor::Tab(tab) = actor {
-            *tab = mirror_id(key, tab);
-        }
-    };
-    for entry in &mut log {
-        actor(&mut entry.by);
-        match &mut entry.event {
-            Event::Message { to, .. } => actor(to),
-            Event::Child { tab, .. } => *tab = mirror_id(key, tab),
-            _ => {}
-        }
-    }
+    name_tabs(&mut log, |tab| mirror_id(key, tab));
     Idea {
         id: idea.id.clone(),
         title: idea.title.clone(),
@@ -196,7 +202,7 @@ fn note_out(note: &Note, ideas: &[Idea], workspace: &Workspace, store: &Store, c
             _ => note.title.clone(),
         },
         text,
-        tab: note.tab.clone(),
+        tab: note.tab.as_deref().map(|tab| super::plain_id(tab).to_string()),
         changes: note.changes.as_ref().map(|path| path.to_string_lossy().into_owned()),
         left: note.side == Side::Left,
         pinned: note.pinned,
@@ -356,7 +362,7 @@ fn finish(workspace: &str, idea: &str, cx: &mut App) -> Result<(), String> {
         .tab
         .as_deref()
         .and_then(|tab| store.session(tab))
-        .is_some_and(|session| session.read(cx).worktree.is_some());
+        .is_some_and(|session| session.read(cx).own_branch().is_some());
     if branch {
         return Err("Its branch has not landed.".into());
     }

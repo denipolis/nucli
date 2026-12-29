@@ -433,7 +433,7 @@ Tabs are named by the 8 character id that `nucli tabs` prints; any unique prefix
                                           checks, agents, questions and results
 
 Statuses: working, waiting (asks for permission or input), limited until <time> (hit its usage limit; Nucli tells
-it to continue soon after the reset), failed (an error cut its turn before the end, and it stands still until
+it to continue soon after the reset), offline (its computer is off or out of reach), failed (an error cut its turn before the end, and it stands still until
 something makes it go on; `nucli read` shows the error), background (its turn ended while background shells, monitors or agents
 still run; it reported finished, and reports again if one wakes it), idle, done (finished and not seen yet), exited.
 ";
@@ -446,6 +446,7 @@ pub fn short(id: &str) -> &str {
 pub fn status(session: &Session) -> String {
     let word = match (session.exit, session.activity, session.limited_until()) {
         (Some(_), ..) => "exited",
+        _ if session.is_offline() => "offline",
         (_, Activity::Working, _) => "working",
         (_, Activity::Waiting, _) => "waiting",
         _ if session.failed().is_some() => "failed",
@@ -551,7 +552,7 @@ fn tab_row(caller: Option<&str>, session: &Session) -> String {
     let nucleus = if session.supervised { " (nucleus)" } else { "" };
     let sub =
         session.subagent.as_ref().map(|link| format!(" (subagent of {})", short(&link.parent))).unwrap_or_default();
-    let branch = session.worktree.as_ref().map(|worktree| format!(" (branch {})", worktree.branch)).unwrap_or_default();
+    let branch = session.own_branch().map(|branch| format!(" (branch {branch})")).unwrap_or_default();
     format!(
         "  {}  {:<6} {:<10} {:<14} {:<10} {}{branch}{nucleus}{sub}{you}",
         short(&session.id),
@@ -579,7 +580,13 @@ fn tabs(caller: Option<&str>, cx: &App) -> String {
             .iter()
             .filter(|tab| computers::sees_tab(caller, tab, cx))
             .filter_map(|id| store.session(id))
-            .map(|session| tab_row(caller, session.read(cx)))
+            .map(|session| {
+                let (row, remote) = (tab_row(caller, session.read(cx)), session.read(cx).remote.as_ref());
+                match remote.filter(|_| project.is_scratch()) {
+                    Some(remote) => format!("{row} (on {})", slug(&remote.device)),
+                    None => row,
+                }
+            })
             .collect();
         if rows.is_empty() && project.is_scratch() {
             continue;

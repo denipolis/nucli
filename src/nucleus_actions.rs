@@ -354,7 +354,10 @@ fn pick_start(view: &mut WorkspaceView, idea: Idea, window: &mut Window, cx: &mu
                 pick_profile(view, idea.clone(), path.clone(), window, cx)
             })
             .glyph(icons::FOLDER, Some(theme.accent))
-            .detail(crate::paths::display(&project.path))
+            .detail(
+                crate::uplink::computers::label(view, project, cx)
+                    .unwrap_or_else(|| crate::paths::display(&project.path)),
+            )
         })
         .collect();
     if items.is_empty() {
@@ -437,7 +440,7 @@ pub fn agent_menu(state: &Workspace, tab: &str, note: Option<&str>, show: bool, 
     let Some(session) = store::store(cx).read(cx).session(tab).map(|session| session.read(cx)) else {
         return Vec::new();
     };
-    let lands = session.worktree.is_some() && session.activity != Activity::Working;
+    let lands = session.own_branch().is_some() && session.activity != Activity::Working;
     let mut items = Vec::new();
     let id = tab.to_string();
     if show {

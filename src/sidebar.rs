@@ -68,7 +68,15 @@ impl TabInfo {
     fn within(state: &crate::store::Workspace, session: &Session, theme: &crate::theme::Theme) -> TabInfo {
         let led = session.remote.as_ref().is_some_and(|remote| remote.led && state.host.is_some());
         let info = TabInfo::new(session, theme);
-        TabInfo { supervised: info.supervised || led, ..info }
+        let loose = state.scratch.tabs.contains(&session.id);
+        let computer = crate::uplink::computers::runs_on(state, session).filter(|_| loose);
+        let offline = if session.is_offline() { ", offline" } else { "" };
+        let subtitle = match computer {
+            Some(name) if info.subtitle.is_empty() => format!("{name}{offline}"),
+            Some(name) => format!("{} · {name}{offline}", info.subtitle),
+            None => info.subtitle,
+        };
+        TabInfo { supervised: info.supervised || led, subtitle, ..info }
     }
 
     pub fn new(session: &Session, theme: &crate::theme::Theme) -> TabInfo {

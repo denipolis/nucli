@@ -1,10 +1,13 @@
 use gpui::App;
 use serde::Serialize;
 
-use super::{caller_place, find, find_tab_id};
+use super::computers::{started_there, take_on};
+use super::{caller_place, find, find_tab_id, home, locate, scope};
 use crate::ideas::{self, Actor, Event, Idea, PLAN, Recorded, Status};
 use crate::session::Kind;
 use crate::store;
+use crate::uplink::mirror_id;
+use crate::uplink::wire::Key;
 
 pub const HELP: &str = "Track all work as ideas: the plan, its pieces of work, their steps and the agents on them.
 `list` and `show` reply in JSON.
@@ -134,7 +137,8 @@ fn parent_target<'a>(args: &[&'a str]) -> Result<Option<&'a str>, String> {
 
 fn workspace_of_idea(caller: Option<&str>, idea: &str, actor: &Actor, cx: &App) -> Result<String, String> {
     let store = store::store(cx).read(cx);
-    let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
+    let near = caller.filter(|caller| !crate::uplink::is_mirror(caller));
+    let own = near.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
     store
         .workspaces
         .iter()
@@ -151,7 +155,8 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
         [] | ["help" | "--help" | "-h"] => Ok(HELP.into()),
         ["list" | "tree"] | ["list" | "tree", "--all"] => {
             let store = store::store(cx).read(cx);
-            let own = caller.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
+            let near = caller.filter(|caller| !crate::uplink::is_mirror(caller));
+            let own = near.and_then(|caller| caller_place(&store.workspaces, caller)).map(|place| place.workspace);
             let open = |state: &&store::Workspace| !state.closed && own.as_ref().is_none_or(|own| *own == state.id);
             let ideas: Vec<&[Idea]> =
                 store.workspaces.iter().filter(open).map(|state| state.nucleus.ideas.as_slice()).collect();
@@ -274,7 +279,7 @@ pub(super) fn handle(caller: Option<&str>, args: &[String], cx: &mut App) -> Res
             if !owns {
                 return Err(format!("Only the agent idea {parent} is assigned to links children to it."));
             }
-            assign(caller, actor, id(idea)?, tab, None, Some(parent.to_string()), cx)
+            assign(caller, actor, id(idea)?, tab, None, Some((parent.to_string(), workspace)), cx)
         }
         ["step", idea, step, words, rest @ ..] => {
             let (text, summary) = content(words, rest)?;
@@ -461,12 +466,13 @@ fn add(
     manages(actor)?;
     let mut fresh = Idea { id: id(idea)?, title: text(title)?.trim().to_string(), ..Default::default() };
     let mut parent = (fresh.id != PLAN).then(|| PLAN.to_string());
+    let mut agent = None;
     let mut flags = rest.iter();
     while let Some(flag) = flags.next() {
         let value = *flags.next().ok_or(format!("{flag} needs a value."))?;
         match *flag {
             "--parent" => parent = parent_id(value).map(String::from),
-            "--tab" => fresh.tab = Some(find(caller, Some(&value.to_string()), cx)?.read(cx).id.clone()),
+            "--tab" => agent = Some(value),
             "--status" => fresh.status = status_named(value)?,
             "--color" => fresh.color = Some(super::color_named(value)?),
             "--text" => fresh.text = super::unescape(value).trim_end().to_string(),
@@ -478,23 +484,18 @@ fn add(
         fresh.text = fresh.summary.clone();
     }
     fresh.parent = parent;
-    let workspace = match &fresh.tab {
-        Some(tab) => {
-            store::store(cx).read(cx).workspace_of(tab).map(|state| state.id.clone()).ok_or("The tab is gone.")?
-        }
+    let agent = agent.map(|tab| wanted(caller, tab, cx)).transpose()?;
+    let workspace = match &agent {
+        Some(agent) => agent.workspace(caller, None, cx)?,
         None => super::note_workspace(caller, cx)?,
     };
-    let holder = store::store(cx)
-        .read(cx)
-        .workspaces
-        .iter()
-        .find(|state| state.nucleus.ideas.iter().any(|known| known.id == fresh.id));
-    if let Some(holder) = holder {
-        return Err(match holder.id == workspace || *actor == Actor::User {
+    if let Some(holder) = holder(&fresh.id, cx) {
+        return Err(match holder == workspace || *actor == Actor::User {
             true => format!("Idea {} exists. Run `nucli idea tree`.", fresh.id),
             false => reserved(&fresh.id),
         });
     }
+    fresh.tab = agent.map(|agent| agent.taken_on(caller, &workspace, cx)).transpose()?;
     let (id, tab, by) = (fresh.id.clone(), fresh.tab.clone(), actor.clone());
     ideas::change(&workspace, cx, |nucleus| {
         if fresh.parent.as_deref() == Some(PLAN) {
@@ -508,6 +509,47 @@ fn add(
     Ok(format!("Added idea {id}."))
 }
 
+enum Wanted {
+    Here(String),
+    There(Key, String),
+}
+
+impl Wanted {
+    fn workspace(&self, caller: Option<&str>, idea: Option<&str>, cx: &App) -> Result<String, String> {
+        let store = store::store(cx).read(cx);
+        match self {
+            Wanted::Here(tab) => store.workspace_of(tab).map(|state| state.id.clone()).ok_or("The tab is gone.".into()),
+            Wanted::There(key, tab) => {
+                let known = || {
+                    let led = store.home_of(&mirror_id(key, tab)).map(String::from);
+                    idea.and_then(|idea| holder(idea, cx)).or(led).filter(|_| caller.is_none() && scope().is_none())
+                };
+                known().or_else(|| home(caller, cx)).ok_or("No open workspace.".into())
+            }
+        }
+    }
+
+    fn taken_on(self, caller: Option<&str>, workspace: &str, cx: &mut App) -> Result<String, String> {
+        match self {
+            Wanted::Here(tab) => Ok(tab),
+            Wanted::There(key, tab) => take_on(caller, (key, tab), workspace, cx),
+        }
+    }
+}
+
+fn wanted(caller: Option<&str>, tab: &str, cx: &App) -> Result<Wanted, String> {
+    match locate(caller, tab, cx)? {
+        Some((key, tab)) => Ok(Wanted::There(key, tab)),
+        None => Ok(Wanted::Here(find(caller, Some(&tab.to_string()), cx)?.read(cx).id.clone())),
+    }
+}
+
+fn holder(idea: &str, cx: &App) -> Option<String> {
+    let mut all = store::store(cx).read(cx).workspaces.iter();
+    let holds = |state: &&store::Workspace| state.nucleus.ideas.iter().any(|known| known.id == idea);
+    all.find(holds).map(|state| state.id.clone())
+}
+
 fn reserved(id: &str) -> String {
     format!("The ID {id} cannot be used. Choose another one.")
 }
@@ -516,13 +558,7 @@ pub(super) fn tell_assigned(idea: &str, tab: &str, cx: &mut App) {
     let store = store::store(cx);
     let capable = |session: &gpui::Entity<crate::session::Session>| session.read(cx).chat.capable;
     let line = assigned_line(idea, store.read(cx).session(tab).is_none_or(capable));
-    store.update(cx, |store, cx| {
-        if let Some(home) = store.workspace_of(tab).filter(|_| crate::uplink::is_mirror(tab)) {
-            let home = home.id.clone();
-            store.lead(tab, &home, cx);
-        }
-        store.push_line(tab, line, cx);
-    });
+    store.update(cx, |store, cx| store.push_line(tab, line, cx));
 }
 
 pub(super) fn assigned_line(idea: &str, read: bool) -> String {
@@ -648,20 +684,27 @@ fn assign(
     idea: String,
     tab: &str,
     note: Option<String>,
-    parent: Option<String>,
+    parent: Option<(String, String)>,
     cx: &mut App,
 ) -> Result<String, String> {
-    let session = match &parent {
-        None => find(caller, Some(&tab.to_string()), cx)?,
+    let agent = match &parent {
+        None => wanted(caller, tab, cx)?,
         Some(_) => started_by(caller, tab, cx)?,
     };
-    let session = session.read(cx);
-    if session.kind != Kind::Agent {
+    let store = store::store(cx);
+    if let Wanted::Here(id) = &agent
+        && store.read(cx).session(id).is_some_and(|session| {
+            let session = session.read(cx);
+            session.kind != Kind::Agent && session.running_agent.is_none()
+        })
+    {
         return Err(format!("Tab {tab} is not an agent."));
     }
-    let tab = session.id.clone();
-    let store = store::store(cx);
-    let workspace = store.read(cx).workspace_of(&tab).map(|state| state.id.clone()).ok_or("The tab is gone.")?;
+    let workspace = match (&agent, &parent) {
+        (Wanted::There(..), Some((_, workspace))) => workspace.clone(),
+        _ => agent.workspace(caller, Some(&idea), cx)?,
+    };
+    let parent = parent.map(|(parent, _)| parent);
     let elsewhere = store
         .read(cx)
         .workspaces
@@ -686,6 +729,7 @@ fn assign(
     {
         return Err(format!("No note {note}. Run `nucli notes`."));
     }
+    let tab = agent.taken_on(caller, &workspace, cx)?;
     let note = note.filter(|_| parent.is_none() && !known);
     let mut assigned = Idea { id: idea.clone(), tab: Some(tab.clone()), note, parent, ..Default::default() };
     let fresh = ideas::change(&workspace, cx, |nucleus| {
@@ -700,7 +744,10 @@ fn assign(
     Ok(format!("Idea {idea} is assigned to {}.", crate::control::short(&tab)))
 }
 
-fn started_by(caller: Option<&str>, tab: &str, cx: &App) -> Result<gpui::Entity<crate::session::Session>, String> {
+fn started_by(caller: Option<&str>, tab: &str, cx: &App) -> Result<Wanted, String> {
+    if let Some((key, tab)) = started_there(caller, tab, cx) {
+        return Ok(Wanted::There(key, tab));
+    }
     let store = store::store(cx).read(cx);
     let started: Vec<String> = store
         .sessions
@@ -709,7 +756,7 @@ fn started_by(caller: Option<&str>, tab: &str, cx: &App) -> Result<gpui::Entity<
         .map(|(id, _)| id.clone())
         .collect();
     let id = find_tab_id(&started, tab).map_err(|_| format!("You started no tab {tab} with `nucli new`."))?;
-    store.session(id).cloned().ok_or_else(|| format!("Tab {tab} is gone."))
+    Ok(Wanted::Here(id.to_string()))
 }
 
 fn record(caller: Option<&str>, actor: Actor, idea: &str, event: Event, cx: &mut App) -> Result<String, String> {

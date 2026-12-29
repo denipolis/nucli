@@ -573,6 +573,13 @@ pub fn close_project(view: &mut WorkspaceView, path: &Path, window: &mut Window,
 }
 
 pub fn remove_project(workspace: &str, path: &Path, cx: &mut App) {
+    take_project_out(workspace, path, cx);
+    if let Some((key, uplink)) = crate::uplink::place::split(path).map(|(key, _)| key).zip(crate::uplink::uplink(cx)) {
+        cx.defer(move |cx| uplink.update(cx, |uplink, cx| uplink.sync_remotes(&key, cx)));
+    }
+}
+
+fn take_project_out(workspace: &str, path: &Path, cx: &mut App) {
     store::store(cx).update(cx, |store, cx| {
         let ids: Vec<String> = store
             .workspace(workspace)

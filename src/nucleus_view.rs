@@ -1002,12 +1002,28 @@ fn welcome(view: &WorkspaceView, state: &Workspace, cx: &mut Context<WorkspaceVi
         .into_any_element()
 }
 
+fn watch_agents(state: &Workspace, cx: &mut Context<WorkspaceView>) {
+    if state.host.is_some() {
+        return;
+    }
+    let store = crate::store::store(cx).read(cx);
+    let tabs = state.nucleus.ideas.iter().filter_map(|idea| idea.tab.as_ref());
+    let busy = tabs.filter(|tab| crate::uplink::is_mirror(tab)).filter(|tab| {
+        let session = store.session(tab).map(|session| session.read(cx));
+        session.is_some_and(|session| session.is_running() && session.activity != Activity::Idle)
+    });
+    for tab in busy.cloned().collect::<Vec<_>>() {
+        crate::uplink::watch(&tab, cx);
+    }
+}
+
 pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>) -> AnyElement {
     let theme = ui::theme(cx);
     let Some(state) = view.state(cx).cloned() else { return div().into_any_element() };
     if !cx.has_active_drag() {
         view.moving_note = None;
     }
+    watch_agents(&state, cx);
     let active = state.nucleus.tabs.active();
     let watched = match active {
         Tab::Session(id) => view.store(cx).session(id).cloned(),

@@ -8,7 +8,7 @@ use nucli_core::spinner;
 use nucli_core::theme::Theme;
 use nucli_core::uplink::wire::Key;
 
-use crate::agents::{glyph, project_name, status};
+use crate::agents::{glyph, place_name, status};
 use crate::home::Home;
 use crate::link::State;
 use crate::mirror::Mirror;
@@ -36,7 +36,7 @@ impl Home {
         let device = link.device(&key).map(|device| device.name.clone()).unwrap_or_default();
         let catalog = link.catalog(&key);
         let remote = catalog.and_then(|catalog| catalog.tab(tab)).cloned();
-        let project = catalog.zip(remote.as_ref()).map(|(catalog, tab)| project_name(catalog, &tab.project));
+        let project = catalog.zip(remote.as_ref()).map(|(catalog, tab)| place_name(catalog, tab));
         let control = link.control(&key);
         let (state, color) = if link.state(&key) == State::Offline {
             (SharedString::from("offline"), theme.yellow)

@@ -345,6 +345,15 @@ pub fn move_out(view: &WorkspaceView, id: &str, cx: &mut App) {
     }
 }
 
+fn let_go(id: &str, cx: &mut App) {
+    store::store(cx).update(cx, |store, cx| store.unlead(id, cx));
+    let Some(uplink) = super::uplink(cx) else { return };
+    uplink.update(cx, |uplink, cx| match uplink.key_of(id) {
+        Some(key) if uplink.links.contains_key(&key) => uplink.sync_remotes(&key, cx),
+        _ => uplink.close_mirror(id, cx),
+    });
+}
+
 pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
     let session = view.store(cx).session(id).map(|session| session.read(cx));
     let title = session.map(|session| session.display_title()).unwrap_or_default();
@@ -372,6 +381,11 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
             items.push(menu::action("Hand Over to Another Computer…", move |view, window, cx| {
                 super::computers::hand_over(view, &moved, window, cx)
             }));
+        }
+        let own = view.state(cx).filter(|state| state.host.is_none() && state.scratch.tabs.iter().any(|tab| tab == id));
+        if own.is_some_and(|state| !state.nucleus.ideas.iter().any(|idea| idea.tab.as_deref() == Some(id))) {
+            let left = id.to_string();
+            items.push(menu::action("Take Out of This Workspace", move |_, _, cx| let_go(&left, cx)));
         }
         let closed = id.to_string();
         items.push(menu::action("Close Tab", move |view, window, cx| close_tab(view, &closed, window, cx)));

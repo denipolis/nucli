@@ -11,10 +11,11 @@ use crate::paths;
 use crate::persist::{
     FileGroup, Layout, ProjectFile, RemoteFile, SavedTab, Selected, StateFile, Ui, WindowState, WorkspaceFile,
 };
-use crate::session::{self, Kind, Session, SessionEvent, Spec};
+use crate::session::{self, Activity, Kind, Session, SessionEvent, Spec};
 use crate::settings;
 use crate::splits::{self, Direction, Zone};
 use crate::theme::ItemColor;
+use crate::uplink::protocol::RemoteTab;
 use crate::window::WorkspaceView;
 
 pub struct StoreHandle(pub Entity<Store>);
@@ -984,13 +985,14 @@ impl Store {
             }
             SessionEvent::Watch(tab) => {
                 let host = &id[..id.len() - crate::uplink::plain_id(&id).len()];
-                let found = self
-                    .sessions
-                    .keys()
-                    .filter(|other| other.starts_with(host) && crate::uplink::is_mirror(other) == !host.is_empty())
-                    .filter(|other| crate::uplink::plain_id(other).starts_with(tab.as_str()))
-                    .cloned()
-                    .collect::<Vec<_>>();
+                let named = |other: &&String| crate::uplink::plain_id(other).starts_with(tab.as_str());
+                let near =
+                    |other: &&String| other.starts_with(host) && crate::uplink::is_mirror(other) == !host.is_empty();
+                let mut found: Vec<String> = self.sessions.keys().filter(named).filter(near).cloned().collect();
+                if let Some(state) = self.workspace_of(&id).filter(|_| found.is_empty() && host.is_empty()) {
+                    let placed = |other: &&String| state.project_of(other).is_some();
+                    found = self.sessions.keys().filter(named).filter(placed).cloned().collect();
+                }
                 if let (Some(window), [found]) = (self.window_of(&id), found.as_slice()) {
                     let found = found.clone();
                     cx.defer(move |cx| {
@@ -1184,15 +1186,16 @@ impl Store {
             self.sessions.values().filter_map(|session| session.read(cx).conversation.clone()).collect::<Vec<_>>(),
         );
         let saved = |ids: &[String], fallback: &[SavedTab], restore: bool| -> Vec<SavedTab> {
+            let ids: Vec<&String> = ids.iter().filter(|id| !crate::uplink::is_mirror(id)).collect();
             if ids.is_empty() && !fallback.is_empty() {
                 return fallback.to_vec();
             }
             if !restore {
                 return Vec::new();
             }
-            let waiting = fallback.iter().filter(|tab| !ids.contains(&tab.id)).cloned();
+            let waiting = fallback.iter().filter(|tab| !ids.contains(&&tab.id)).cloned();
             ids.iter()
-                .filter_map(|id| self.sessions.get(id))
+                .filter_map(|id| self.sessions.get(*id))
                 .filter(|entity| entity.read(cx).subagent.is_none())
                 .map(|entity| {
                     let session = entity.read(cx);
@@ -1326,13 +1329,30 @@ impl Store {
             picks: self.picks.clone(),
             keep_awake: crate::awake::is_on(cx),
             posts: self.posts.clone(),
-            led: self.led.clone(),
+            led: self.led.iter().map(|led| self.seen_last(led, cx)).collect(),
             marks: self.marks.clone(),
         };
         if with_output {
             crate::persist::prune_scrollback(&state);
         }
         state
+    }
+
+    fn seen_last(&self, led: &crate::posts::Led, cx: &App) -> crate::posts::Led {
+        let session = self.session(&led.tab).map(|session| session.read(cx));
+        let Some((session, remote)) = session.and_then(|session| Some((session, session.remote.as_ref()?))) else {
+            return led.clone();
+        };
+        let seen = RemoteTab {
+            project: remote.root.clone(),
+            activity: Activity::Idle,
+            attention: false,
+            notice: None,
+            info: None,
+            retrying: None,
+            ..crate::uplink::remote_tab(self, session, "", cx)
+        };
+        crate::posts::Led { seen: Some(seen), ..led.clone() }
     }
 
     pub fn restore_waiting(&mut self, cx: &mut Context<Self>) {

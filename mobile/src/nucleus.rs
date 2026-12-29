@@ -342,7 +342,7 @@ impl Home {
     ) -> Vec<AnyElement> {
         let (word, color) = tab_state(tab, theme);
         let waiting = tab.running && tab.activity == Activity::Waiting;
-        let project = agents::project_name(card.catalog, &tab.project);
+        let project = agents::place_name(card.catalog, tab);
         let (key, id) = (card.key, tab.id.clone());
         let line = div()
             .id(SharedString::from(format!("note-task-{}", note.name)))

@@ -151,7 +151,7 @@ impl Actions {
         let agent =
             card.tab.clone().filter(|tab| running(tab)).or_else(|| card.tabs.iter().find(|tab| running(tab)).cloned());
         let branch = card.tab.clone().filter(|tab| {
-            session(tab).is_some_and(|session| session.worktree.is_some() && session.activity != Activity::Working)
+            session(tab).is_some_and(|session| session.own_branch().is_some() && session.activity != Activity::Working)
         });
         let review = card.tab.as_ref().and_then(|tab| review::for_agent(view, state, tab, cx));
         let answer = answer_target(state, card, waiting);

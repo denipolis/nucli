@@ -199,10 +199,11 @@ impl Store {
             if let Some(session) = session.as_ref().filter(|session| session.read(cx).guest.is_some()) {
                 session.update(cx, |session, _| {
                     if let Some(owed) = &mut session.owed {
-                        owed.turn = turn;
+                        owed.turn = turn.clone();
                     }
                 });
-            } else if let Some((workspace, turn)) = self.workspace_of(&id).map(|state| state.id.clone()).zip(turn) {
+            }
+            if let Some((workspace, turn)) = self.workspace_of(&id).map(|state| state.id.clone()).zip(turn) {
                 let kept = self.keep_turn(&workspace, &id, turn, cx);
                 if let Some(session) = session {
                     session.update(cx, |session, _| {

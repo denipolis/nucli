@@ -1862,6 +1862,219 @@ fn a_tab_in_two_windows_answers_in_the_one_used_last(cx: &mut TestAppContext) {
     assert_eq!(shower(Some("elsewhere"), cx), Some(home));
 }
 
+impl Pair {
+    fn idea(&self, words: &[&str], cx: &mut TestAppContext) -> Result<String, String> {
+        let nucleus = self.nucleus.read_with(cx, |session, _| session.id.clone());
+        let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+        cx.update(|cx| crate::control::as_caller(&nucleus, "idea", &words, cx)())
+    }
+
+    fn asks_home(&self, mirror: &str, words: &[&str], cx: &mut TestAppContext) -> Result<String, String> {
+        let words: Vec<String> = std::iter::once("idea").chain(words.iter().copied()).map(String::from).collect();
+        cx.update(|cx| crate::control::from_guest(mirror, &words, cx)())
+    }
+
+    fn learns(&self, change: impl FnOnce(&mut Catalog), cx: &mut TestAppContext) {
+        self.uplink.update(cx, |uplink, cx| {
+            let mut known = (**uplink.links[&self.key].catalog.as_ref().unwrap()).clone();
+            change(&mut known);
+            uplink.receive_catalog(self.key, known, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn place(&self, home: &str, tab: &str, cx: &mut TestAppContext) -> Option<PathBuf> {
+        cx.update(|cx| {
+            let store = store::store(cx).read(cx);
+            store.session(tab)?;
+            Some(store.workspace(home)?.project_of(tab)?.path.clone())
+        })
+    }
+
+    fn tells(&mut self, cx: &mut TestAppContext) -> (String, String) {
+        cx.update(|cx| store::store(cx).update(cx, |store, cx| store.deliver(cx)));
+        wait("a line for the agent", || {
+            self.pump(cx);
+            match self.heard.try_recv() {
+                Ok(Heard::Asked(Request::Post { post: protocol::Post::Tell { tab, line, home }, .. })) => {
+                    assert!(home.is_some());
+                    Some((tab, line))
+                }
+                _ => None,
+            }
+        })
+    }
+}
+
+fn worker(id: &str, project: &str) -> RemoteTab {
+    RemoteTab {
+        id: id.into(),
+        title: "Rake".into(),
+        kind: Kind::Agent,
+        agent: Some("claude".into()),
+        running: true,
+        chat: true,
+        project: project.into(),
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn an_agent_that_already_runs_on_another_computer_goes_on_an_idea_here(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let rake = shed(cx, &pair);
+    let shell = RemoteTab { kind: Kind::Shell, agent: None, ..worker("spade001", "/work/beds") };
+    pair.learns(|known| known.tabs.extend([worker("hoe00001", "/work/beds"), shell]), cx);
+    assert_eq!(pair.idea(&["add", "beds", "Rake the beds", "--tab", "rake0001"], cx).unwrap(), "Added idea beds.");
+    assert_eq!(pair.place(&home, &rake, cx), Some(super::place::path(&pair.key, "/work/beds")));
+    let (tab, line) = pair.tells(cx);
+    assert!(tab == "rake0001" && line.starts_with("[nucli] idea beds is assigned to you."), "{line}");
+    let asks = ["ask", "beds", "tool", "Which rake?", "Big", "Small"];
+    pair.asks_home(&rake, &asks, cx).unwrap();
+    assert!(pair.told(cx)[0].contains("asks: Which rake?"));
+    assert!(pair.asks_home(&rake, &["child", "beds", "edge", "hoe00001"], cx).unwrap().contains("hoe00001"));
+    let hoe = super::mirror_id(&pair.key, "hoe00001");
+    pair.asks_home(&hoe, &["report", "edge", "Cut the edge."], cx).unwrap();
+    cx.update(|cx| {
+        let store = store::store(cx).read(cx);
+        let ideas = &store.workspace(&home).unwrap().nucleus.ideas;
+        let known = |id: &str| ideas.iter().find(|idea| idea.id == id).unwrap();
+        assert_eq!((known("beds").tab.as_ref(), known("edge").parent.as_deref()), (Some(&rake), Some("beds")));
+        assert_eq!(known("beds").project, Some(super::place::path(&pair.key, "/work/beds")));
+        assert!(store.session(&rake).unwrap().read(cx).supervised && store.home_of(&hoe) == Some(home.as_str()));
+    });
+    pair.idea(&["add", "fence", "Paint the fence"], cx).unwrap();
+    assert!(pair.idea(&["assign", "fence", "hoe00001"], cx).unwrap().contains("hoe00001"));
+    for (tab, reason) in [("spade001", "not an agent"), ("nucleus", "is a Nucleus"), ("nothing1", "No tab nothing1")] {
+        let refused = pair.idea(&["assign", "fence", tab], cx).unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    pair.learns(|known| known.control = false, cx);
+    assert!(pair.idea(&["assign", "fence", "rake0001"], cx).unwrap_err().contains("only watch"));
+}
+
+#[gpui::test]
+fn an_agent_of_another_computer_has_a_place_here_without_an_open_project(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let rake = shed(cx, &pair);
+    pair.learns(|known| known.tabs.extend([worker("hoe00001", ""), worker("fork0001", "")]), cx);
+    let (hoe, fork) = (super::mirror_id(&pair.key, "hoe00001"), super::mirror_id(&pair.key, "fork0001"));
+    let beds = super::place::path(&pair.key, "/work/beds");
+    pair.idea(&["add", "edge", "Cut the edge", "--tab", "hoe00001"], cx).unwrap();
+    assert_eq!((pair.place(&home, &hoe, cx), pair.place(&home, &fork, cx)), (Some(PathBuf::new()), None));
+    pair.idea(&["add", "beds", "Rake the beds", "--tab", "rake0001"], cx).unwrap();
+    assert_eq!(pair.place(&home, &rake, cx), Some(beds.clone()));
+    cx.update(|cx| crate::actions::remove_project(&home, &beds, cx));
+    cx.run_until_parked();
+    assert_eq!(pair.place(&home, &rake, cx), Some(PathBuf::new()));
+    let shared = offered(&pair, cx);
+    let shared = shared.tabs.iter().find(|tab| tab.id == "hoe00001").unwrap();
+    assert_eq!((shared.project.as_str(), shared.computer.is_some()), ("", true));
+    pair.asks_home(&hoe, &["result", "edge", "The edge is cut"], cx).unwrap();
+    let shared = offered(&pair, cx).workspaces[0].nucleus.clone().unwrap();
+    let edge = shared.ideas.iter().flatten().find(|idea| idea.id == "edge").unwrap();
+    assert_eq!(edge.tab.as_deref(), Some("hoe00001"));
+    assert_eq!(edge.log.last().unwrap().by, crate::ideas::Actor::Tab("hoe00001".into()));
+    pair.run("send fork0001 turn the soil", cx).unwrap().unwrap();
+    pair.learns(|_| (), cx);
+    assert_eq!(pair.place(&home, &fork, cx), Some(PathBuf::new()));
+
+    let conn = pair.uplink.update(cx, |uplink, _| uplink.links[&pair.key].conn);
+    pair.uplink.update(cx, |uplink, cx| uplink.closed(conn, cx));
+    let refused = pair.idea(&["assign", "edge", "rake0001"], cx).unwrap_err();
+    assert!(refused.contains("Shed is not online"), "{refused}");
+    let tree = pair.idea(&["tree"], cx).unwrap();
+    assert!(tree.contains("tab hoe00001 offline"), "{tree}");
+    let saved = cx.update(|cx| store::store(cx).read(cx).snapshot(false, cx));
+    assert!(saved.workspaces.iter().all(|state| state.scratch.tabs.is_empty()));
+    let led = serde_json::to_string(&saved.led).unwrap();
+    pair.uplink.update(cx, |uplink, cx| {
+        for tab in [&hoe, &rake, &fork] {
+            uplink.close_mirror(tab, cx);
+        }
+        let store = store::store(cx);
+        store.update(cx, |store, _| {
+            store.workspaces[0].scratch.tabs.clear();
+            store.led = serde_json::from_str(&led).unwrap();
+        });
+        uplink.recall_led(cx);
+    });
+    assert_eq!(pair.place(&home, &hoe, cx), Some(PathBuf::new()));
+    cx.update(|cx| {
+        let session = store::store(cx).read(cx).session(&hoe).unwrap().read(cx);
+        assert!(session.is_offline() && session.supervised && session.kind == Kind::Agent);
+        assert_eq!((session.display_title(), crate::control::status(session)), ("Rake".into(), "offline".into()));
+    });
+}
+
+#[gpui::test]
+fn an_agent_with_an_idea_here_still_works_on_one_of_another_computer(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    shed(cx, &pair);
+    let computer = wire::encode_key(&pair.key);
+    let agent = pair.nucleus.update(cx, |session, _| {
+        session.guest = Some(crate::posts::End { computer, id: "garden".into() });
+        session.nucleus = false;
+        session.id.clone()
+    });
+    let mut goes = |words: &[&str], cx: &mut TestAppContext| {
+        let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+        let answer = cx.update(|cx| {
+            store::store(cx).update(cx, |store, _| {
+                store.remotes.iter_mut().chain(&mut store.workspaces).for_each(|state| state.nucleus.tab = None);
+                let own = &mut store.workspaces[0];
+                (own.uplink, own.scratch.tabs) = (Some(true), vec![agent.clone()]);
+                let idea = crate::ideas::Idea { id: "old".into(), tab: Some(agent.clone()), ..Default::default() };
+                own.nucleus.ideas = vec![idea];
+            });
+            crate::control::homeward(&agent, "idea", &words, cx)
+        });
+        let Some(answer) = answer else { return false };
+        let (tell, told) = channel();
+        std::thread::spawn(move || tell.send(answer()));
+        wait("answer", || {
+            pair.pump(cx);
+            told.try_recv().ok()
+        })
+        .unwrap();
+        true
+    };
+    assert!(!goes(&["report", "old", "Swept."], cx));
+    assert!(goes(&["report", "beds", "Raked."], cx));
+    assert!(!goes(&["list"], cx));
+}
+
+#[gpui::test]
+fn the_window_starts_an_agent_of_another_computer_by_its_kind(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    pair.home(cx);
+    shed(cx, &pair);
+    cx.update(|cx| {
+        let own = crate::agents::AgentProfile {
+            id: "7f".into(),
+            name: "Claude Code".into(),
+            executable: "claude".into(),
+            ..Default::default()
+        };
+        cx.update_global::<Settings, _>(|settings, _| settings.agents = vec![own]);
+    });
+    let nucleus = pair.nucleus.read_with(cx, |session, _| session.id.clone());
+    let words = ["id:7f", "-p", "shed/beds", "rake them"].map(String::from);
+    let answer = cx.update(|cx| crate::control::as_caller(&nucleus, "new", &words, cx));
+    let (tell, told) = channel();
+    std::thread::spawn(move || tell.send(answer()));
+    wait("answer", || {
+        pair.pump(cx);
+        told.try_recv().ok()
+    })
+    .unwrap();
+    let Ok(Heard::Asked(Request::Command { args, .. })) = pair.heard.try_recv() else { panic!() };
+    assert_eq!(args[..2], ["new", "claude"]);
+}
+
 #[gpui::test]
 fn a_review_of_a_project_of_this_computer_opens_and_follows_its_files(cx: &mut TestAppContext) {
     let pair = Pair::new(Refuses::Nothing, cx);

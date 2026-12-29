@@ -123,6 +123,38 @@ fn mirror_own(state: &mut Workspace, catalog: &Catalog, key: &Key) -> Vec<Projec
     gone
 }
 
+fn guided(catalog: &Catalog, mut tabs: HashSet<String>) -> HashSet<String> {
+    let children = |tabs: &HashSet<String>| -> Vec<String> {
+        let below = catalog.tabs.iter().filter(|tab| tab.parent.as_ref().is_some_and(|parent| tabs.contains(parent)));
+        below.map(|tab| tab.id.clone()).filter(|tab| !tabs.contains(tab)).collect()
+    };
+    loop {
+        let more = children(&tabs);
+        if more.is_empty() {
+            return tabs;
+        }
+        tabs.extend(more);
+    }
+}
+
+pub(super) fn settle_led(state: &mut Workspace, led: &[String], key: &Key) {
+    let theirs = mirror_id(key, "");
+    if led.is_empty() && !state.scratch.tabs.iter().any(|tab| tab.starts_with(&theirs)) {
+        return;
+    }
+    keeping(state, key, |state| {
+        let held: HashSet<&String> =
+            state.projects.iter().flat_map(|project| project.tabs.iter().chain(&project.terminals)).collect();
+        let loose: Vec<&String> = led.iter().filter(|tab| !held.contains(tab)).collect();
+        state.scratch.tabs.retain(|tab| !tab.starts_with(&theirs) || loose.contains(&tab));
+        for tab in loose {
+            if !state.scratch.tabs.contains(tab) {
+                state.scratch.tabs.push(tab.clone());
+            }
+        }
+    });
+}
+
 impl Uplink {
     pub fn open_remote(&mut self, key: Key, name: &str, cx: &mut Context<Self>) -> String {
         let encoded = wire::encode_key(&key);
@@ -170,7 +202,9 @@ impl Uplink {
             .filter(|project| project.away() == Some(*key))
             .map(|project| place::raw(&project.path))
             .collect();
-        let led: HashSet<String> = store::store(cx).read(cx).led.iter().map(|led| led.tab.clone()).collect();
+        let theirs = mirror_id(key, "");
+        let raw = |led: &crate::posts::Led| led.tab.strip_prefix(&theirs).map(String::from);
+        let led = guided(&catalog, store::store(cx).read(cx).led.iter().filter_map(raw).collect());
         let nuclei = catalog
             .workspaces
             .iter()
@@ -179,9 +213,7 @@ impl Uplink {
         let wanted: Vec<String> = catalog
             .tabs
             .iter()
-            .filter(|tab| {
-                names.contains(&tab.workspace) || own.contains(&tab.project) || led.contains(&mirror_id(key, &tab.id))
-            })
+            .filter(|tab| names.contains(&tab.workspace) || own.contains(&tab.project) || led.contains(&tab.id))
             .chain(nuclei)
             .filter(|tab| valid_tab(&tab.id))
             .map(|tab| tab.id.clone())
@@ -220,6 +252,15 @@ impl Uplink {
                     let left = mirror_own(state, &catalog, key);
                     gone.extend(left.into_iter().map(|project| (state.id.clone(), project)));
                 }
+                let here = store.led.iter().filter(|led| led.workspace == state.id).filter_map(raw).collect();
+                let here = guided(&catalog, here);
+                let here = catalog.tabs.iter().filter(|tab| here.contains(&tab.id) && !tab.panel);
+                let here: Vec<String> =
+                    here.map(|tab| mirror_id(key, &tab.id)).filter(|id| keep.contains(id)).collect();
+                settle_led(state, &here, key);
+            }
+            for led in store.led.iter_mut().filter(|led| led.tab.starts_with(&theirs) && !keep.contains(&led.tab)) {
+                led.seen = None;
             }
             if !gone.is_empty() {
                 store.remember(gone.iter().map(|(_, project)| project));

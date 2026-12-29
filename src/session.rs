@@ -143,8 +143,10 @@ pub struct Remote {
     pub root: String,
     pub cwd: Option<String>,
     pub branch: Option<String>,
+    pub worktree: Option<String>,
     pub changes: Option<crate::git::DiffStat>,
     pub led: bool,
+    pub computer: Option<String>,
     pub online: bool,
     pub control: bool,
 }
@@ -491,8 +493,10 @@ impl Session {
             remote.root = tab.project.clone();
             remote.cwd = tab.cwd.clone();
             remote.branch = tab.branch.clone();
+            remote.worktree = tab.worktree.clone();
             remote.changes = tab.changes;
             remote.led = tab.supervised;
+            remote.computer = tab.computer.clone();
         }
         let after = (
             self.name.clone(),
@@ -689,6 +693,11 @@ impl Session {
 
     pub fn led(&self) -> bool {
         self.supervised || self.guest.is_some()
+    }
+
+    pub fn own_branch(&self) -> Option<&str> {
+        let here = self.worktree.as_ref().map(|worktree| worktree.branch.as_str());
+        here.or_else(|| self.remote.as_ref()?.worktree.as_deref())
     }
 
     pub fn saved_tab(&self) -> crate::persist::SavedTab {

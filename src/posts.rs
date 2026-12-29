@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::control::short;
 use crate::nucleus::{report, skills};
 use crate::store::{self, Store};
-use crate::uplink::protocol::{News, Post, Request, Response};
+use crate::uplink::protocol::{News, Post, RemoteTab, Request, Response};
 use crate::uplink::wire::{self, Key};
 use crate::uplink::{self, Uplink, mirror_id, plain_id};
 
@@ -38,11 +38,15 @@ pub struct Waiting {
     under_way: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Led {
     pub tab: String,
     pub workspace: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen: Option<RemoteTab>,
 }
 
 fn plain(text: &str) -> String {
@@ -104,11 +108,22 @@ impl Store {
     }
 
     pub fn lead(&mut self, mirror: &str, workspace: &str, cx: &mut Context<Self>) {
-        self.led.retain(|led| led.tab != mirror);
-        self.led.push(Led { tab: mirror.into(), workspace: workspace.into() });
-        self.led.drain(..self.led.len().saturating_sub(KEPT));
+        self.note_led(mirror, |led| led.workspace = workspace.into());
         self.mark_led(mirror, cx);
         self.schedule_save(cx);
+    }
+
+    pub fn started_from(&mut self, mirror: &str, caller: &str, cx: &mut Context<Self>) {
+        self.note_led(mirror, |led| led.by = Some(caller.into()));
+        self.schedule_save(cx);
+    }
+
+    fn note_led(&mut self, mirror: &str, change: impl FnOnce(&mut Led)) {
+        let known = self.led.iter().position(|led| led.tab == mirror).map(|at| self.led.remove(at));
+        let mut led = known.unwrap_or_else(|| Led { tab: mirror.into(), ..Default::default() });
+        change(&mut led);
+        self.led.push(led);
+        self.led.drain(..self.led.len().saturating_sub(KEPT));
     }
 
     pub fn unlead(&mut self, mirror: &str, cx: &mut Context<Self>) {
@@ -118,7 +133,8 @@ impl Store {
     }
 
     pub fn home_of(&self, mirror: &str) -> Option<&str> {
-        self.led.iter().find(|led| led.tab == mirror).map(|led| led.workspace.as_str())
+        let led = self.led.iter().find(|led| led.tab == mirror && !led.workspace.is_empty());
+        led.map(|led| led.workspace.as_str())
     }
 
     pub fn mark_led(&mut self, mirror: &str, cx: &mut Context<Self>) {

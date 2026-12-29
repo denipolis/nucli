@@ -77,6 +77,8 @@ pub struct RemoteTab {
     pub workspace: String,
     pub cwd: Option<String>,
     pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     pub notice: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "Event::known")]
     pub event: Option<Event>,
@@ -175,6 +177,7 @@ impl Default for RemoteTab {
             workspace: String::new(),
             cwd: None,
             branch: None,
+            worktree: None,
             notice: None,
             event: None,
             muted: false,

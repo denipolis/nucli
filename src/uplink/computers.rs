@@ -94,9 +94,14 @@ pub fn label(view: &WorkspaceView, project: &store::Project, cx: &App) -> Option
 pub fn runs_on(state: &store::Workspace, session: &crate::session::Session) -> Option<String> {
     let remote = session.remote.as_ref()?;
     match state.host {
-        Some(_) => state.project_of(&session.id)?.computer.clone(),
+        Some(_) => remote.computer.clone().or_else(|| state.project_of(&session.id)?.computer.clone()),
         None => Some(remote.device.clone()),
     }
+}
+
+pub fn project_name(state: &store::Workspace, tab: &str, session: &crate::session::Session) -> Option<String> {
+    let open = state.project_of(tab).filter(|project| !project.is_scratch()).map(|project| project.display_name());
+    open.or_else(|| Some(session.remote.as_ref()?.project.clone()).filter(|name| !name.is_empty()))
 }
 
 pub fn reachable(cx: &App) -> bool {

@@ -94,6 +94,13 @@ pub fn project_name(catalog: &Catalog, path: &str) -> String {
         .unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())
 }
 
+pub fn place_name(catalog: &Catalog, tab: &RemoteTab) -> String {
+    match (project_name(catalog, &tab.project), &tab.computer) {
+        (name, Some(computer)) if name.is_empty() => format!("on {computer}"),
+        (name, _) => name,
+    }
+}
+
 pub fn agents_in<'a>(catalog: &'a Catalog, workspace: &'a str) -> impl Iterator<Item = &'a RemoteTab> {
     catalog.tabs.iter().filter(move |tab| tab.kind == Kind::Agent && in_workspace(catalog, tab, workspace))
 }

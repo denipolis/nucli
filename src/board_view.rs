@@ -350,7 +350,7 @@ fn agent_status(view: &WorkspaceView, state: &Workspace, id: &str, cx: &App) -> 
     }
     let review = crate::review::for_agent(view, state, id, cx).is_some();
     let activity = if session.exit.is_some() { Activity::Idle } else { session.activity };
-    Status::agent(activity, session.worktree.is_some(), review)
+    Status::agent(activity, session.own_branch().is_some(), review)
 }
 
 const MIN_WIDTH: f32 = 168.0;
