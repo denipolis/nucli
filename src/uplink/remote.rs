@@ -290,16 +290,18 @@ impl Uplink {
             format!("{} is no longer available on {device}, so it left this workspace.", project.display_name())
         };
         let open = store::store(cx).read(cx);
-        self.news.retain(|(workspace, text)| {
-            !open.workspace(workspace).is_some_and(|state| state.projects.iter().any(|project| left(project) == *text))
+        self.news.retain(|(workspace, _, path)| {
+            let state = open.workspace(workspace).zip(path.as_ref());
+            state.is_none_or(|(state, path)| state.project(path).is_none())
         });
         for (workspace, project) in gone {
-            self.tell(workspace, left(&project), cx);
+            self.news.push((workspace, left(&project), Some(project.path)));
         }
+        cx.notify();
     }
 
     pub(crate) fn tell(&mut self, workspace: String, text: String, cx: &mut Context<Self>) {
-        self.news.push((workspace, text));
+        self.news.push((workspace, text, None));
         cx.notify();
     }
 

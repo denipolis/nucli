@@ -198,9 +198,13 @@ pub fn go_back(view: &mut WorkspaceView, forward: bool, window: &mut Window, cx:
 }
 
 fn relative_spec(project: &Path, path: &Path) -> String {
+    use crate::uplink::place;
+    let text = path.to_string_lossy();
+    let inside = || text.strip_prefix(place::plain(project).as_str())?.strip_prefix(['/', '\\']);
     match path.strip_prefix(project) {
         Ok(relative) if !project.as_os_str().is_empty() => relative.to_string_lossy().replace('\\', "/"),
-        _ => path.to_string_lossy().into_owned(),
+        _ if place::is_away(project) => inside().map(|file| file.replace('\\', "/")).unwrap_or_else(|| text.into()),
+        _ => text.into_owned(),
     }
 }
 
@@ -508,6 +512,14 @@ pub fn set_active_language(view: &WorkspaceView, language: Option<&'static str>,
         }
         store.changed(cx);
     });
+}
+
+pub fn unsaved_in(view: &WorkspaceView, project: &Path, cx: &App) -> Vec<String> {
+    let place = key(project, "");
+    let open = view.files.open.iter().filter(|(_, editor)| editor.read(cx).dirty);
+    let mut files: Vec<String> = open.filter_map(|(id, _)| id.strip_prefix(&place).map(String::from)).collect();
+    files.sort();
+    files
 }
 
 pub fn is_dirty(view: &WorkspaceView, project: &Path, file: &str, cx: &App) -> bool {
@@ -1875,6 +1887,23 @@ pub fn render(view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<Wo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_found_on_another_computer_opens_in_the_tab_of_its_file() {
+        use crate::uplink::place;
+        let (studio, tower) = ([7; 32], [9; 32]);
+        let web = place::path(&studio, "/work/web");
+        let through = place::path(&tower, &web.to_string_lossy());
+        let shop = place::path(&studio, "C:\\work\\shop");
+        for project in [&web, &through] {
+            assert_eq!(relative_spec(project, Path::new("/work/web/src/a.rs")), "src/a.rs");
+            assert_eq!(relative_spec(project, &project.join("src/a.rs")), "src/a.rs");
+            assert_eq!(relative_spec(project, Path::new("/work/web-copy/a.rs")), "/work/web-copy/a.rs");
+        }
+        assert_eq!(relative_spec(&shop, Path::new("C:\\work\\shop\\src\\a.rs")), "src/a.rs");
+        assert_eq!(relative_spec(Path::new("/work/web"), Path::new("/work/web/a.rs")), "a.rs");
+        assert_eq!(relative_spec(Path::new(""), Path::new("/work/a.rs")), "/work/a.rs");
+    }
 
     #[test]
     fn files_open_plain_and_changes_open_as_a_diff() {

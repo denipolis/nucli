@@ -160,7 +160,7 @@ pub struct Uplink {
     pub dialog: Option<pairing::Dialog>,
     dialog_left: Option<pairing::Dialog>,
     pub note: Option<String>,
-    pub news: Vec<(String, String)>,
+    pub news: Vec<(String, String, Option<PathBuf>)>,
     pub(crate) plan: Option<outside::Plan>,
     dialing: HashMap<Key, Dialing>,
     watchers: Vec<Watcher>,
@@ -1254,9 +1254,12 @@ impl Uplink {
             return;
         }
         let device = self.device_name(&key);
-        for alert in nucli_core::uplink::protocol::alerts(previous, catalog) {
+        let own = store::store(cx);
+        let linked = |tab: &str| self.links.values().any(|link| link.catalog.as_ref().is_some_and(|it| it.runs(tab)));
+        let tells = |tab: &str| own.read(cx).session(tab).is_some() || linked(tab);
+        for alert in nucli_core::uplink::protocol::alerts(previous, catalog, tells) {
             let id = mirror_id(&key, &alert.tab);
-            if store::store(cx).update(cx, |store, cx| store.watched(&id, cx)) {
+            if own.update(cx, |store, cx| store.watched(&id, cx) || !store.notifies(&id, cx)) {
                 continue;
             }
             let tab = catalog.tab(&alert.tab);

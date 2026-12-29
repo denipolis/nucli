@@ -44,12 +44,17 @@ pub fn strips(view: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Vec<AnyE
     let Some(link) = uplink(cx) else { return Vec::new() };
     let theme = ui::theme_of(Some(&view.workspace), cx);
     let news = link.read(cx).news.clone();
-    let own = news.into_iter().enumerate().filter(|(_, (workspace, _))| *workspace == view.workspace);
-    let own = own.map(|(index, (_, text))| {
+    let own = news.into_iter().enumerate().filter(|(_, (workspace, ..))| *workspace == view.workspace);
+    let own = own.map(|(index, (_, text, path))| {
         let (link, told) = (link.clone(), text.clone());
+        let unsaved = path.map(|path| crate::file_view::unsaved_in(view, &path, cx)).unwrap_or_default();
+        let text = match unsaved.is_empty() {
+            true => text,
+            false => format!("{text} Open it again to save {}, before Nucli quits.", unsaved.join(", ")),
+        };
         let close = div().id(("uplink-news-close", index)).on_click(move |_, _, cx| {
             link.update(cx, |uplink, cx| {
-                uplink.news.retain(|(_, text)| *text != told);
+                uplink.news.retain(|(_, text, _)| *text != told);
                 cx.notify();
             })
         });

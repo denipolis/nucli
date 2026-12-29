@@ -919,7 +919,8 @@ impl Link {
     fn alert(&mut self, key: Key, previous: &Catalog) {
         let Some(catalog) = self.online.get(&key).map(|online| online.catalog.clone()) else { return };
         let device = self.device(&key).map(|device| device.name.clone()).unwrap_or_default();
-        for alert in nucli_core::uplink::protocol::alerts(previous, &catalog) {
+        let tells = |tab: &str| self.online.values().any(|online| online.catalog.runs(tab));
+        for alert in nucli_core::uplink::protocol::alerts(previous, &catalog, tells) {
             if self.is_read(key, &alert.tab) && crate::alerts::active() {
                 continue;
             }

@@ -546,6 +546,10 @@ impl Catalog {
         shelf.map(|workspace| workspace.name.as_str())
     }
 
+    pub fn runs(&self, tab: &str) -> bool {
+        self.tabs.iter().any(|known| known.id == tab && known.computer.is_none())
+    }
+
     pub fn since(&self, sent: &Catalog) -> Catalog {
         let mut short = self.clone();
         short.each_nucleus(sent, |nucleus, sent| {
@@ -602,9 +606,9 @@ pub struct Alert {
     pub event: Event,
 }
 
-pub fn alerts(previous: &Catalog, catalog: &Catalog) -> Vec<Alert> {
+pub fn alerts(previous: &Catalog, catalog: &Catalog, tells: impl Fn(&str) -> bool) -> Vec<Alert> {
     let mut found = Vec::new();
-    for tab in &catalog.tabs {
+    for tab in catalog.tabs.iter().filter(|tab| tab.computer.is_none() || !tells(&tab.id)) {
         let Some(before) = previous.tabs.iter().find(|old| old.id == tab.id) else { continue };
         if catalog.notices.is_some() && (tab.nucleus || tab.supervised) {
             continue;
@@ -1724,12 +1728,26 @@ mod tests {
             notices: Some(vec![notice.clone()]),
             ..Default::default()
         };
-        let found = alerts(&before, &after);
+        let found = alerts(&before, &after, |_| false);
         assert_eq!(found.iter().map(|alert| alert.id.as_str()).collect::<Vec<_>>(), ["own", "q"]);
-        assert!(alerts(&after, &after).is_empty());
+        assert!(alerts(&after, &after, |_| false).is_empty());
         let older = Catalog { notices: None, ..after.clone() };
-        let found = alerts(&Catalog { notices: None, ..before }, &older);
+        let found = alerts(&Catalog { notices: None, ..before }, &older, |_| false);
         assert_eq!(found.iter().map(|alert| alert.id.as_str()).collect::<Vec<_>>(), ["own", "sup"]);
+    }
+
+    #[test]
+    fn a_tab_passed_on_by_another_computer_is_told_once() {
+        let passed = |activity| Catalog {
+            tabs: vec![RemoteTab { id: "rake".into(), computer: Some("shed".into()), activity, ..Default::default() }],
+            ..Default::default()
+        };
+        let (before, after) = (passed(Activity::Idle), passed(Activity::Waiting));
+        let mut shed = after.clone();
+        shed.tabs[0].computer = None;
+        assert!(shed.runs("rake") && !after.runs("rake"));
+        assert!(alerts(&before, &after, |tab| shed.runs(tab)).is_empty());
+        assert_eq!(alerts(&before, &after, |tab| after.runs(tab)).len(), 1);
     }
 
     #[test]
