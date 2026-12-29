@@ -82,7 +82,7 @@ pub fn project(view: &WorkspaceView, path: &Path, cx: &App) -> Vec<Item> {
     if !actions::away(view, path, cx) {
         items.push(reveal(path, path));
     }
-    items.push(menu::copy("Copy Path", path.to_string_lossy()));
+    items.push(menu::copy("Copy Path", crate::paths::text(path)));
     items
 }
 

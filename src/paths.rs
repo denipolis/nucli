@@ -87,11 +87,8 @@ pub fn display(path: &Path) -> String {
 }
 
 pub fn text(path: &Path) -> String {
-    if crate::uplink::place::is_away(path) {
-        return crate::uplink::place::plain(path);
-    }
-    let text = path.to_string_lossy();
-    if cfg!(windows) { slashes(&text) } else { text.into_owned() }
+    let text = crate::uplink::place::plain(path);
+    if cfg!(windows) && !crate::uplink::place::is_away(path) { slashes(&text) } else { text }
 }
 
 fn slashes(text: &str) -> String {

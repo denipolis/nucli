@@ -1164,7 +1164,7 @@ pub fn terminal_menu(view: &WorkspaceView, id: &str, target: Option<Target>, cx:
             items.push(Item::Separator);
         }
         Some(Target::File(path, line)) => {
-            items.push(menu::copy("Copy Path", path.to_string_lossy()));
+            items.push(menu::copy("Copy Path", crate::paths::text(&path)));
             let reveal = path.clone();
             if !view.selected_session(cx).is_some_and(|session| session.read(cx).remote.is_some()) {
                 items.push(menu::action(reveal_label(), move |_, _, cx| cx.reveal_path(&reveal)));
@@ -1173,7 +1173,7 @@ pub fn terminal_menu(view: &WorkspaceView, id: &str, target: Option<Target>, cx:
             items.push(Item::Separator);
         }
         Some(Target::Folder(path)) => {
-            items.push(menu::copy("Copy Path", path.to_string_lossy()));
+            items.push(menu::copy("Copy Path", crate::paths::text(&path)));
             items
                 .push(menu::action("Open Folder", move |view, window, cx| crate::files::open(view, &path, window, cx)));
             items.push(Item::Separator);
@@ -1209,7 +1209,7 @@ pub fn history_menu(conversation: &Conversation) -> Vec<Item> {
         Item::Separator,
         menu::copy("Copy Title", conversation.title.clone()),
         menu::copy("Copy Conversation ID", conversation.id.clone()),
-        menu::copy("Copy Path", conversation.cwd.to_string_lossy()),
+        menu::copy("Copy Path", crate::paths::text(&conversation.cwd)),
         menu::action(reveal_label(), move |_, _, cx| cx.reveal_path(&reveal)),
     ]
 }
