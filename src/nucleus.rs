@@ -435,7 +435,7 @@ impl Store {
         for workspace in back {
             let Some(target) = self.workspace_mut(&workspace) else { continue };
             target.nucleus.off = false;
-            if target.nucleus.saved.is_some() || !target.nucleus.continuity.is_empty() {
+            if !target.closed && (target.nucleus.saved.is_some() || !target.nucleus.continuity.is_empty()) {
                 self.restart_nucleus(&workspace, false, None, cx);
             }
             self.changed(cx);

@@ -518,6 +518,22 @@ fn a_nucleus_that_is_turned_off_stops_and_only_its_switch_starts_it_again(cx: &m
             assert!(!nucleus.off);
             assert_eq!(nucleus.saved.as_ref().unwrap().draft.as_deref(), Some("Water the"));
         });
+
+        cx.global_mut::<Settings>().agents = vec![crate::agents::AgentProfile {
+            id: "rake".into(),
+            name: "Rake".into(),
+            executable: "true".into(),
+            ..Default::default()
+        }];
+        store.update(cx, |store, cx| {
+            let state = store.workspace_mut(&home).unwrap();
+            state.closed = true;
+            state.nucleus.off = true;
+            state.nucleus.profile = Some("rake".into());
+            store.follow_nucleus_switch(cx);
+            let nucleus = &store.workspace(&home).unwrap().nucleus;
+            assert!(!nucleus.off && !nucleus.starting);
+        });
     });
 }
 
