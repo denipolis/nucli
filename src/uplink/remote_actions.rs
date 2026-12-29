@@ -8,7 +8,6 @@ use super::protocol::{Action, BOARD_PROTOCOL, Catalog, Deed, NucleusAction, Requ
 use super::wire::{self, Key};
 use crate::menu::{self, Item};
 use crate::palette::{self, Palette};
-use crate::session::Kind;
 use crate::window::WorkspaceView;
 use crate::{actions, icons, store};
 
@@ -82,20 +81,30 @@ fn send(workspace: String, key: Key, request: Request, cx: &mut App) {
     accepted(workspace, key, request, cx).detach();
 }
 
-fn moving(root: &Path, from: String, to: Option<String>, action: Action, view: &WorkspaceView, cx: &mut App) {
+fn acting(
+    root: &Path,
+    action: Action,
+    view: &WorkspaceView,
+    cx: &mut App,
+    then: impl FnOnce(&mut WorkspaceView, &Path, &mut Window, &mut Context<WorkspaceView>) + 'static,
+) {
     let (workspace, root) = (view.workspace.clone(), root.to_path_buf());
     let Some((key, project)) = owner(&workspace, &root, cx) else { return };
     let done = accepted(workspace.clone(), key, Request::Act { project, action }, cx);
     cx.spawn(async move |cx| {
         if done.await {
             cx.update(|cx| {
-                actions::in_window(&workspace, cx, move |view, window, cx| {
-                    crate::file_view::path_moved(view, &root, &from, to.as_deref(), window, cx)
-                })
+                actions::in_window(&workspace, cx, move |view, window, cx| then(view, &root, window, cx));
             });
         }
     })
     .detach();
+}
+
+fn moving(root: &Path, from: String, to: Option<String>, action: Action, view: &WorkspaceView, cx: &mut App) {
+    acting(root, action, view, cx, move |view, root, window, cx| {
+        crate::file_view::path_moved(view, root, &from, to.as_deref(), window, cx)
+    });
 }
 
 fn rename_file(view: &WorkspaceView, root: &Path, from: String, to: String, cx: &mut App) {
@@ -383,33 +392,6 @@ pub fn launch(
     view.show_palette(palette, window, cx);
 }
 
-pub fn close_tab(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    let workspace = view.workspace.clone();
-    let agent = view.store(cx).session(id).is_some_and(|session| {
-        let session = session.read(cx);
-        session.is_running() && (session.kind == Kind::Agent || session.running_agent.is_some())
-    });
-    let id = id.to_string();
-    if !agent {
-        tab_action(&workspace, &id, TabAction::Close, cx);
-        return;
-    }
-    let title = view.store(cx).session(&id).map(|session| session.read(cx).display_title()).unwrap_or_default();
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        &format!("Close {title}?"),
-        Some("The agent is still running on the other computer and will be stopped."),
-        &["Close", "Cancel"],
-        cx,
-    );
-    cx.spawn(async move |_, cx| {
-        if answer.await == Ok(0) {
-            cx.update(|cx| tab_action(&workspace, &id, TabAction::Close, cx));
-        }
-    })
-    .detach();
-}
-
 pub fn close_project(view: &mut WorkspaceView, path: &Path, window: &mut Window, cx: &mut Context<WorkspaceView>) {
     let workspace = view.workspace.clone();
     let project = view.state(cx).and_then(|state| state.project(path));
@@ -506,7 +488,7 @@ pub fn tab_menu(view: &WorkspaceView, id: &str, cx: &App) -> Vec<Item> {
             }));
         }
         let closed = id.to_string();
-        items.push(menu::action("Close Tab", move |view, window, cx| close_tab(view, &closed, window, cx)));
+        items.push(menu::action("Close Tab", move |view, window, cx| actions::close_tab(view, &closed, window, cx)));
         items.push(Item::Separator);
     }
     if hosted.is_none() {
@@ -654,8 +636,13 @@ pub fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx
             items.push(menu::action(label, move |view, window, cx| {
                 let (folder, root) = (folder.clone(), root.clone());
                 ask_name(view, label.trim_end_matches('…'), "", window, cx, move |name, view, cx| {
-                    let action = Action::Create { path: join(&folder, &name), folder: directory };
-                    project_action(&view.workspace, &root, action, cx)
+                    let path = join(&folder, name.trim_matches('/'));
+                    let action = Action::Create { path: path.clone(), folder: directory };
+                    acting(&root, action, view, cx, move |view, root, window, cx| {
+                        if !directory {
+                            crate::file_view::open_file(view, root, &path, None, window, cx);
+                        }
+                    });
                 });
             }));
         }

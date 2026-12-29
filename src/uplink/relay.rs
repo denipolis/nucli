@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gpui::{App, Context};
 
@@ -7,6 +8,8 @@ use super::protocol::{Action, Message, PART_PROTOCOL, RemoteConversation, Reques
 use super::wire::Key;
 use super::{Uplink, place, transfers};
 use crate::store;
+
+const OPENS: Duration = Duration::from_secs(30);
 
 fn failed(reason: impl Into<String>) -> Response {
     Response::Failed { reason: reason.into() }
@@ -153,6 +156,9 @@ impl Uplink {
                 .detach();
             }
             request => {
+                if matches!(request, Request::Resume { .. }) {
+                    self.expect_opened(owner, from);
+                }
                 let answered = self.ask(owner, request);
                 cx.background_executor()
                     .spawn(async move {
@@ -191,7 +197,23 @@ impl Uplink {
         .detach();
     }
 
-    pub(super) fn relay_open(&mut self, owner: Key, project: &str, launcher: &str, panel: bool) {
+    pub(super) fn expect_opened(&mut self, owner: Key, asker: Key) {
+        self.passing.retain(|(.., at)| at.elapsed() < OPENS);
+        self.passing.push((owner, asker, Instant::now()));
+    }
+
+    pub(super) fn pass_opened(&mut self, owner: Key, tab: String, cx: &mut Context<Self>) {
+        self.passing.retain(|(.., at)| at.elapsed() < OPENS);
+        let Some(at) = self.passing.iter().position(|(from, ..)| *from == owner) else { return };
+        let (_, asker, _) = self.passing.remove(at);
+        self.push_catalogs(true, cx);
+        if let Some(link) = self.links.get(&asker) {
+            link.outbox.send(&Message::Opened { tab });
+        }
+    }
+
+    pub(super) fn relay_open(&mut self, asker: Key, owner: Key, project: &str, launcher: &str, panel: bool) {
+        self.expect_opened(owner, asker);
         let Some(link) = self.links.get(&owner) else { return };
         let workspace = link
             .catalog

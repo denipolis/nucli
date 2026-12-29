@@ -173,13 +173,21 @@ impl Home {
             let link = self.link.read(cx);
             (link.catalog(&key).and_then(|catalog| catalog.tab(&tab)).cloned(), link.control(&key))
         };
+        let undelivered = self
+            .link
+            .read(cx)
+            .catalog(&key)
+            .zip(remote.as_ref())
+            .and_then(|(catalog, remote)| catalog.projects.iter().find(|project| project.path == remote.project))
+            .and_then(|project| project.computer.as_ref().filter(|_| project.offline))
+            .map_or("Not delivered".to_string(), |computer| format!("Not delivered, {computer} is offline"));
         let running = remote.as_ref().is_some_and(|remote| remote.running);
         let question = question::read(&grid).filter(|_| running);
         let idle = remote.as_ref().is_some_and(|remote| remote.activity == Activity::Idle) && question.is_none();
         let (state, unsent) = self.link.update(cx, |link, _| {
             let chat = link.chats.entry((key, tab.clone())).or_default();
-            let back = chat.stuck(idle).map(|text| (text, "Not delivered"));
-            let back = back.or_else(|| Some((chat.stopped(idle, &grid.lines)?, "Stopped before an answer")));
+            let back = chat.stuck(idle).map(|text| (text, undelivered));
+            let back = back.or_else(|| Some((chat.stopped(idle, &grid.lines)?, "Stopped before an answer".into())));
             (chat.list(), back)
         });
         self.link.update(cx, |link, _| link.tell_waiting(key, &tab));

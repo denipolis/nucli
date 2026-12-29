@@ -176,6 +176,7 @@ pub struct Uplink {
     last: HashMap<Key, (u64, Arc<Catalog>)>,
     pub heard: VecDeque<String>,
     pub missed: HashSet<(String, Key)>,
+    passing: Vec<(Key, Key, Instant)>,
     pub copied: HashMap<String, Instant>,
     pub copying: HashSet<String>,
 }
@@ -249,6 +250,7 @@ impl Uplink {
             last: HashMap::new(),
             heard: VecDeque::new(),
             missed: HashSet::new(),
+            passing: Vec::new(),
             copied: HashMap::new(),
             copying: HashSet::new(),
         };
@@ -1046,9 +1048,11 @@ impl Uplink {
                 self.host_open(key, &project, &launcher, &workspace, panel, cx)
             }
             Message::Opened { tab } => {
-                if let Some((opener, into, split)) = self.opening.take()
-                    && opener == key
-                {
+                let own = self.opening.take_if(|(opener, ..)| *opener == key);
+                if own.is_none() {
+                    self.pass_opened(key, tab.clone(), cx);
+                }
+                if let Some((_, into, split)) = own {
                     self.open_mirror(key, &tab, &into, cx);
                     if let Some((target, direction)) = split {
                         let id = mirror_id(&key, &tab);
@@ -1198,7 +1202,7 @@ impl Uplink {
         let settings = settings::get(cx);
         if let Some((owner, raw)) = place::split(&path) {
             if project_shared(&path, cx) {
-                self.relay_open(owner, raw, launcher, panel);
+                self.relay_open(key, owner, raw, launcher, panel);
             }
             return;
         }

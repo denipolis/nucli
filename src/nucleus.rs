@@ -1308,6 +1308,9 @@ pub fn open_view(
     cx: &mut Context<WorkspaceView>,
 ) {
     let path = if kind.list() { Default::default() } else { view.current_project_path(cx).unwrap_or_default() };
+    if kind == crate::persist::View::History {
+        store::store(cx).update(cx, |store, cx| store.refresh_history(cx));
+    }
     select_tab(view, Tab::View(kind, path), window, cx);
 }
 

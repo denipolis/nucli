@@ -496,7 +496,7 @@ impl Session {
             parent: crate::uplink::sibling_id(&self.id, parent),
             id: crate::uplink::plain_id(&self.id).to_string(),
             path: PathBuf::new(),
-            kind: AgentKind::Claude,
+            kind: tab.agent.as_deref().and_then(AgentKind::from_executable).unwrap_or(AgentKind::Claude),
         });
         let chat = self.chat.capable;
         if chat != tab.chat {
@@ -629,6 +629,10 @@ impl Session {
             && self.is_running()
             && (self.kind == Kind::Agent || self.running_agent.is_some())
             && self.activity == Activity::Working
+    }
+
+    pub fn works_for_another_computer(&self) -> bool {
+        self.guest.is_some() && self.is_agent_at_work()
     }
 
     pub fn shown_activity(&self) -> Activity {

@@ -12,6 +12,7 @@ use crate::theme::ItemColor;
 pub const PROTOCOL: u32 = 13;
 pub const BOARD_PROTOCOL: u32 = 13;
 pub const NUCLEUS_OFF_PROTOCOL: u32 = 13;
+pub const STOP_SUBAGENT_PROTOCOL: u32 = 13;
 pub const REACT_PROTOCOL: u32 = 12;
 pub const LATEST_FIRST_PROTOCOL: u32 = 11;
 pub const PART_PROTOCOL: u32 = 11;
@@ -1241,6 +1242,7 @@ pub enum TabAction {
         kept: crate::react::Kept,
         on: bool,
     },
+    StopSubagent,
     Close,
     #[serde(other)]
     Unknown,

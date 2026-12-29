@@ -310,8 +310,11 @@ impl Store {
         self.review_notices(cx);
         self.poll_subagents(cx);
         self.sync_watchers();
-        let holds = settings::get(cx).awake_while_working
-            && self.sessions.values().any(|session| session.read(cx).is_agent_at_work());
+        let every = settings::get(cx).awake_while_working;
+        let holds = self.sessions.values().map(|session| session.read(cx)).any(|session| match every {
+            true => session.is_agent_at_work(),
+            false => session.works_for_another_computer(),
+        });
         crate::awake::follow(holds, cx);
         if self.tick % 15 == 1 {
             let projects = self.open_projects();

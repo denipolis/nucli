@@ -26,7 +26,9 @@ const GAP: f32 = 8.0;
 
 fn collect(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> Vec<Row> {
     let Some(host) = view.state(cx).and_then(|state| state.host.as_ref()) else {
-        return usage_board::rows(cx);
+        let own = usage_board::rows(cx);
+        let there = elsewhere(view, &own, cx);
+        return own.into_iter().chain(there).collect();
     };
     let link = crate::uplink::wire::decode_key(&host.key)
         .and_then(|key| crate::uplink::uplink(cx)?.read(cx).links.get(&key)?.catalog.clone());
@@ -35,6 +37,30 @@ fn collect(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> Vec<Row> {
         row.id = row.name.clone();
     }
     rows
+}
+
+fn elsewhere(view: &WorkspaceView, own: &[Row], cx: &Context<WorkspaceView>) -> Vec<Row> {
+    let Some(uplink) = crate::uplink::uplink(cx).filter(|_| settings::get(cx).usage_limits) else { return Vec::new() };
+    let uplink = uplink.read(cx);
+    let store = view.store(cx);
+    let tabs = view.state(cx).into_iter().flat_map(|state| state.all_projects()).flat_map(|project| &project.tabs);
+    let tabs = tabs.filter_map(|tab| store.session(tab)?.read(cx).remote.as_ref()).map(|remote| remote.key);
+    let mut keys: Vec<_> = tabs.collect();
+    keys.sort();
+    keys.dedup();
+    let mut found: Vec<Row> = Vec::new();
+    for key in keys {
+        let Some(catalog) = uplink.links.get(&key).and_then(|link| link.catalog.as_ref()) else { continue };
+        let device = uplink.device_name(&key);
+        for row in catalog.usage.iter().filter(|row| !row.limits.is_empty()) {
+            if own.iter().chain(&found).any(|known| usage_board::same_account(known, row)) {
+                continue;
+            }
+            let (id, name) = (crate::uplink::mirror_id(&key, &row.name), format!("{} · {device}", row.name));
+            found.push(Row { id, name, ..row.clone() });
+        }
+    }
+    found
 }
 
 fn active_profiles(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> HashSet<String> {
@@ -47,11 +73,15 @@ fn active_profiles(view: &WorkspaceView, cx: &Context<WorkspaceView>) -> HashSet
         .filter_map(|id| store.session(id).cloned())
         .collect();
     sessions.extend(crate::nucleus::session(view, cx));
+    let own = view.state(cx).is_some_and(|state| state.host.is_none());
     sessions
         .iter()
         .map(|session| session.read(cx))
         .filter(|session| session.is_running())
-        .filter_map(|session| session.profile.clone())
+        .filter_map(|session| match &session.remote {
+            Some(remote) if own => Some(crate::uplink::mirror_id(&remote.key, session.profile.as_ref()?)),
+            _ => session.profile.clone(),
+        })
         .collect()
 }
 

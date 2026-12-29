@@ -382,7 +382,7 @@ pub static SETTINGS: &[Setting] = &[
     .words("exit close confirm warn prompt accident"),
     Setting::new(Page::General, "Quit and sleep", "awake_while_working", "Awake while agents work", Control::Switch)
         .note("The screen may still turn off")
-        .help("The computer does not fall asleep by itself while an agent works in any window. Closing the lid still puts it to sleep.")
+        .help("The computer does not fall asleep by itself while an agent works in any window. Closing the lid still puts it to sleep. An agent that another computer started here keeps it awake in any case.")
         .words("sleep caffeinate power energy battery keep"),
     Setting::new(
         Page::General,

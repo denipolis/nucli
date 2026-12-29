@@ -33,6 +33,7 @@ enum Heard {
     Asked(Request),
     Answered(Response),
     Sending(u64),
+    Opened(String),
     Piece(Vec<u8>),
 }
 
@@ -101,6 +102,9 @@ fn other_computer(listener: TcpListener, identity: Identity, refuses: Refuses) -
                     Some(file) => file.1.extend(data),
                     None => drop(tell.send(Heard::Piece(data))),
                 },
+                Some(Frame::Message(Message::Opened { tab })) => {
+                    let _ = tell.send(Heard::Opened(tab));
+                }
                 Some(Frame::Message(Message::Sending { size, .. })) => {
                     let _ = tell.send(Heard::Sending(size));
                 }
@@ -1732,7 +1736,8 @@ fn messages_of_others(yard: &Yard) -> Vec<Value> {
             "from": format!("{here}/gone"), "name": "a", "folder": true, "open": true, "line": "Rest", "args": ["idea", "list"],
             "workspace": home, "news": { "tab": tab, "decides": true, "turn": {} }, "home": "garden", "ask": true
         });
-        let kinds = ["rename", "color", "move_out", "hand_over", "mute", "mode", "react", "close", "later"];
+        let kinds =
+            ["rename", "color", "move_out", "hand_over", "mute", "mode", "react", "stop_subagent", "close", "later"];
         for action in filled("do", &kinds, fields.clone()) {
             requests.push(json!({ "kind": "tab", "tab": tab, "action": action }));
             turns.push(action);
@@ -3358,4 +3363,102 @@ fn the_history_shows_conversations_of_every_computer_in_the_workspace(cx: &mut T
     let found: Vec<_> = found.into_iter().map(|(key, item, device)| (key, item.title, device)).collect();
     assert_eq!(found, [(pair.key, "Plan /work/beds".to_string(), "Shed".to_string())]);
     assert!(view.update(cx, |view, cx| super::remote_actions::history_elsewhere(view, "roses", cx)).is_empty());
+}
+
+#[gpui::test]
+fn commands_know_this_computer_by_its_name(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let rake = shed(cx, &pair);
+    let own = pair.folder.join("roses");
+    std::fs::create_dir_all(&own).unwrap();
+    cx.update(|cx| {
+        cx.update_global(|settings: &mut Settings, _| settings.uplink.name = "Green House".into());
+        store::store(cx).update(cx, |store, cx| {
+            store.workspace_mut(&home).unwrap().projects = vec![store::Project::new(own.clone())];
+            store.add_away(&home, super::place::path(&pair.key, "/work/beds"), cx)
+        });
+    });
+    pair.learns(|_| (), cx);
+    assert!(pair.run("projects green-house", cx).unwrap().unwrap().contains("roses"));
+    assert!(pair.run("tabs green-house", cx).unwrap().is_ok());
+    let known = pair.run("open green-house:roses", cx).unwrap().unwrap();
+    assert!(known.contains("use -p roses"), "{known}");
+    let target = |wanted: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| crate::control::target_project(None, Some(wanted), cx).map(|(_, path)| path))
+    };
+    assert_eq!(target("green-house/roses", cx), Ok(own.clone()));
+    assert_eq!(target("green-house", cx), Ok(PathBuf::new()));
+    assert!(target("green-house/beds", cx).is_err() && target("shed/beds", cx).is_ok());
+    #[cfg(unix)]
+    assert!(pair.run("run green-house/roses pwd", cx).unwrap().unwrap().contains("roses"));
+
+    let session = cx.update(|cx| store::store(cx).read(cx).session(&rake).cloned().unwrap());
+    let said = crate::messages::Message::new(crate::messages::Role::Assistant, "The long bed is raked.");
+    session.update(cx, |session, _| session.chat.messages = std::rc::Rc::new(vec![said]));
+    let conn = pair.uplink.update(cx, |uplink, _| uplink.links[&pair.key].conn);
+    pair.uplink.update(cx, |uplink, cx| uplink.closed(conn, cx));
+    let read = pair.run("read rake0001", cx).unwrap().unwrap();
+    assert!(read.contains("The long bed is raked.") && read.contains("copy was kept here"), "{read}");
+    let refused = pair.run("screen rake0001", cx).unwrap().unwrap_err();
+    assert!(refused.contains("A [nucli] line tells you when it is back."), "{refused}");
+}
+
+#[gpui::test]
+fn a_tab_opened_on_a_third_computer_is_shown_where_it_was_asked_for(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let barn = third_computer(&pair, cx);
+    pair.uplink.update(cx, |uplink, cx| {
+        uplink.expect_opened(barn, pair.key);
+        uplink.pass_opened([3; 32], "stray001".into(), cx);
+        uplink.pass_opened(barn, "hoe00001".into(), cx);
+        uplink.pass_opened(barn, "hoe00002".into(), cx);
+    });
+    let opened = wait("opened tab", || {
+        pair.pump(cx);
+        pair.heard.try_iter().find(|heard| matches!(heard, Heard::Opened(_)))
+    });
+    assert_eq!(opened, Heard::Opened("hoe00001".into()));
+    assert!(!pair.heard.try_iter().any(|heard| matches!(heard, Heard::Opened(_))));
+}
+
+#[gpui::test]
+fn an_agent_elsewhere_closes_as_the_settings_here_say_and_its_file_saves_itself(cx: &mut TestAppContext) {
+    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let home = pair.home(cx);
+    let rake = shed(cx, &pair);
+    let beds = super::place::path(&pair.key, "/work/beds");
+    cx.update(|cx| store::store(cx).update(cx, |store, cx| store.add_away(&home, beds.clone(), cx)));
+    pair.learns(|_| (), cx);
+    let view = window(&home, cx);
+    let mut asked = |cx: &mut TestAppContext, wanted: fn(&Request) -> bool| {
+        wait("request", || {
+            pair.pump(cx);
+            let asked = |heard| match heard {
+                Heard::Asked(request) => Some(request),
+                _ => None,
+            };
+            pair.heard.try_iter().filter_map(asked).find(wanted)
+        })
+    };
+    cx.update(|cx| {
+        cx.update_global(|settings: &mut Settings, _| {
+            settings.tabs.confirm_close = crate::settings::ConfirmClose::Never;
+            settings.editor.autosave = true;
+        })
+    });
+    let editor = view.update(cx, |view, cx| crate::file_view::editor_for(view, &beds, "plan.md", cx));
+    cx.run_until_parked();
+    let text = editor.update(cx, |editor, cx| editor.write_for_test("Rake twice", cx));
+    editor.update(cx, |editor, cx| editor.leave(cx));
+    let saved = asked(cx, |request| matches!(request, Request::Act { action: Action::Write { .. }, .. }));
+    let action = Action::Write { path: "plan.md".into(), text };
+    assert_eq!(saved, Request::Act { project: "/work/beds".into(), action });
+
+    let tab = rake.clone();
+    cx.update(|cx| {
+        crate::actions::in_window(&home, cx, move |view, window, cx| crate::actions::close_tab(view, &tab, window, cx))
+    });
+    let closed = asked(cx, |request| matches!(request, Request::Tab { .. }));
+    assert_eq!(closed, Request::Tab { tab: "rake0001".into(), action: TabAction::Close });
 }

@@ -419,7 +419,11 @@ pub fn header(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<S
         .unwrap_or_default();
     let (parent, id) = (link.parent.clone(), session.id.clone());
     let running = session.is_running();
-    let stoppable = running && matches!(link.kind, AgentKind::Claude | AgentKind::Agy) && session.remote.is_none();
+    let reached = session.remote.as_ref().is_none_or(|remote| {
+        let protocol = crate::uplink::uplink(cx).map_or(0, |uplink| uplink.read(cx).protocol(&remote.key));
+        remote.control && protocol >= crate::uplink::protocol::STOP_SUBAGENT_PROTOCOL
+    });
+    let stoppable = running && reached && matches!(link.kind, AgentKind::Claude | AgentKind::Agy);
     let (open_id, stop_id) = (id.clone(), id.clone());
     Some(
         div()
@@ -460,14 +464,21 @@ pub fn header(session: &Session, theme: &crate::theme::Theme, cx: &mut Context<S
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |_, _, _, cx| {
                             let id = stop_id.clone();
-                            cx.defer(move |cx| {
-                                crate::store::store(cx).update(cx, |store, cx| store.stop_subagent(&id, cx))
-                            });
+                            cx.defer(move |cx| stop(&id, cx));
                         })),
                 )
             })
             .into_any_element(),
     )
+}
+
+fn stop(id: &str, cx: &mut gpui::App) {
+    let store = crate::store::store(cx);
+    if !crate::uplink::is_mirror(id) {
+        return store.update(cx, |store, cx| store.stop_subagent(id, cx));
+    }
+    let shown = store.read(cx).shower_of(id).map(|workspace| workspace.id.clone()).unwrap_or_default();
+    crate::uplink::remote_actions::tab_action(&shown, id, crate::uplink::protocol::TabAction::StopSubagent, cx);
 }
 
 pub fn children(store: &Store, parent: &str, cx: &gpui::App) -> Vec<String> {

@@ -558,6 +558,7 @@ pub struct Editor {
     watching: Vec<gpui::Subscription>,
     modified: Option<SystemTime>,
     warned: Option<SystemTime>,
+    sent: Option<String>,
     pub dirty: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -639,6 +640,7 @@ impl Editor {
             watching: Vec::new(),
             modified: None,
             warned: None,
+            sent: None,
             dirty: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1552,7 +1554,7 @@ impl Editor {
             return Task::ready(self.not_saved(READ_ONLY.into(), cx));
         }
         if self.backend.is_remote() {
-            return self.save_there(cx);
+            return self.save_there(false, cx);
         }
         let found = std::fs::metadata(&self.full).and_then(|meta| meta.modified()).ok();
         if found.is_some() && !on_disk(&self.full, &self.original) && !self.may_overwrite(found) {
@@ -1566,19 +1568,23 @@ impl Editor {
         })
     }
 
-    fn save_there(&mut self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+    fn save_there(&mut self, idle: bool, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         let query = crate::backend::Query::Load { path: self.path.clone(), commit: None };
         let found = self.backend.ask::<Loaded>(query, cx);
         cx.spawn(async move |this, cx| {
             let found = found.await.filter(|found| found.content == Content::Text);
             let written = this.update(cx, |editor, cx| {
-                if let Some(found) = found.filter(|found| found.text != editor.original)
-                    && !editor.may_overwrite(found.modified)
-                {
-                    return Err(CHANGED_ON_DISK.to_string());
+                let own = |found: &Loaded| found.text == editor.original || Some(&found.text) == editor.sent.as_ref();
+                if let Some(found) = found.filter(|found| !own(found)) {
+                    let warned = editor.may_overwrite(found.modified);
+                    if idle || !warned {
+                        editor.warned = found.modified;
+                        return Err(CHANGED_ON_DISK.to_string());
+                    }
                 }
                 editor.tidy(cx);
                 let text = encoded(&editor.rows, editor.trailing_newline, editor.crlf);
+                editor.sent = Some(text.clone());
                 let action = crate::uplink::protocol::Action::Write { path: editor.path.clone(), text: text.clone() };
                 Ok((editor.backend.act(action, cx), text))
             });
@@ -1599,6 +1605,22 @@ impl Editor {
         let warned = found.is_some() && self.warned == found;
         self.warned = found;
         warned
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write_for_test(&mut self, text: &str, cx: &mut Context<Self>) -> String {
+        self.content = Content::Text;
+        self.insert(text, cx);
+        encoded(&self.rows, self.trailing_newline, self.crlf)
+    }
+
+    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
+        let saves = settings::get(cx).editor.autosave && self.dirty && self.is_editable();
+        if saves && self.backend.is_remote() {
+            self.save_there(true, cx).detach();
+        } else {
+            self.autosave(cx);
+        }
     }
 
     pub fn autosave(&mut self, cx: &mut Context<Self>) {
@@ -1931,10 +1953,10 @@ impl Render for Editor {
         if self.watching.is_empty() {
             let focus = self.focus.clone();
             self.watching = vec![
-                cx.on_focus_out(&focus, window, |editor, _, _, cx| editor.autosave(cx)),
+                cx.on_focus_out(&focus, window, |editor, _, _, cx| editor.leave(cx)),
                 cx.observe_window_activation(window, |editor, window, cx| {
                     if !window.is_window_active() {
-                        editor.autosave(cx);
+                        editor.leave(cx);
                     }
                 }),
             ];

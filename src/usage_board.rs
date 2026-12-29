@@ -123,6 +123,21 @@ pub fn alert(rows: &[Row], active: &HashSet<String>, high: u64, now: SystemTime)
     closest
 }
 
+pub fn same_account(one: &Row, other: &Row) -> bool {
+    let near = |one: SystemTime, other: SystemTime| {
+        one.duration_since(other).unwrap_or_else(|error| error.duration()) < Duration::from_secs(120)
+    };
+    one.command == other.command
+        && one.limits.iter().any(|limit| {
+            let same = |known: &&Limit| known.minutes == limit.minutes && known.scope == limit.scope;
+            other
+                .limits
+                .iter()
+                .filter(same)
+                .any(|known| limit.resets.zip(known.resets).is_some_and(|(a, b)| near(a, b)))
+        })
+}
+
 pub fn text(rows: &[Row], now: SystemTime) -> String {
     let mut lines = Vec::new();
     for row in rows {
@@ -351,6 +366,16 @@ mod tests {
             Some(Alert::Close { name: "c".into(), percent: 90, window: "week".into() })
         );
         assert_eq!(alert(&rows, &active(&["other"]), HIGH_USE, now), None);
+    }
+
+    #[test]
+    fn the_same_account_on_two_computers_is_told_by_its_resets() {
+        let row = |command: &str, limits: Vec<Limit>| Row { command: command.into(), limits, ..Default::default() };
+        let here = row("claude", vec![limit(300, 34, Some(at(20000))), limit(10080, 79, Some(at(90000)))]);
+        assert!(same_account(&here, &row("claude", vec![limit(300, 36, Some(at(20030)))])));
+        assert!(!same_account(&here, &row("claude", vec![limit(300, 34, Some(at(25000)))])));
+        assert!(!same_account(&here, &row("codex", vec![limit(300, 34, Some(at(20000)))])));
+        assert!(!same_account(&here, &row("claude", vec![limit(300, 34, None)])));
     }
 
     #[test]

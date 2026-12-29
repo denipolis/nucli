@@ -329,6 +329,7 @@ pub fn tab(outbox: &Outbox, id: u64, tab: String, action: TabAction, cx: &mut Ap
             };
             session.update(cx, |session, cx| session.change_reaction(kept, on, cx));
         }
+        TabAction::StopSubagent => store::store(cx).update(cx, |store, cx| store.stop_subagent(&tab, cx)),
         TabAction::Close => store::store(cx).update(cx, |store, cx| store.close_tab(&tab, cx)),
         TabAction::Unknown => {
             reply(outbox, id, Err("Unsupported action.".into()));

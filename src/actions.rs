@@ -352,6 +352,8 @@ pub fn open_folder(
     cx: &mut Context<WorkspaceView>,
 ) -> PathBuf {
     if remote(view, cx) {
+        let reason = "This window shows a workspace of another computer. Open the folder in a workspace of this computer, or a project of that computer with Open Project….";
+        alert(&view.workspace.clone(), "A folder of this computer does not open here", reason.into(), cx);
         return PathBuf::new();
     }
     let workspace = view.workspace.clone();
@@ -460,9 +462,10 @@ fn running_agent(view: &WorkspaceView, id: &str, cx: &App) -> bool {
         let session = session.read(cx);
         session.is_running()
             && (session.kind == Kind::Agent || session.running_agent.is_some())
-            && crate::terminal::now_ms()
-                .saturating_sub(session.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire))
-                < 2 * 3600 * 1000
+            && (session.remote.is_some()
+                || crate::terminal::now_ms()
+                    .saturating_sub(session.terminal.activity.last_output.load(std::sync::atomic::Ordering::Acquire))
+                    < 2 * 3600 * 1000)
     })
 }
 
@@ -481,13 +484,17 @@ pub fn closes_terminal_as_tab(view: &WorkspaceView, id: &str, cx: &App) -> bool 
 }
 
 pub fn close_tab(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) {
-    if crate::uplink::is_mirror(id) {
-        crate::uplink::remote_actions::close_tab(view, id, window, cx);
-        return;
-    }
     let skip = view.store(cx).skip_close_confirm_until > crate::terminal::now_ms();
     let id = id.to_string();
     let finish = |view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+        if crate::uplink::is_mirror(id) {
+            return crate::uplink::remote_actions::tab_action(
+                &view.workspace,
+                id,
+                crate::uplink::protocol::TabAction::Close,
+                cx,
+            );
+        }
         store::store(cx).update(cx, |store, cx| store.close_tab(id, cx));
         view.focus_current(window, cx);
     };
@@ -499,7 +506,10 @@ pub fn close_tab(view: &mut WorkspaceView, id: &str, window: &mut Window, cx: &m
     let answer = window.prompt(
         PromptLevel::Warning,
         &format!("Close {title}?"),
-        Some(&format!("{running} is still running and will be stopped.")),
+        Some(&match crate::uplink::is_mirror(&id) {
+            true => format!("{running} is still running on the other computer and will be stopped."),
+            false => format!("{running} is still running and will be stopped."),
+        }),
         &["Close", "Close and Don't Ask for 1 Hour", "Cancel"],
         cx,
     );
