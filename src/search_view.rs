@@ -152,7 +152,9 @@ impl SearchPanel {
             }
             InputEvent::Submit => self.run(cx),
             InputEvent::NextField => self.focus_next(field, window, cx),
-            InputEvent::Cancel => in_window(&self.workspace, cx, |view, window, cx| view.focus_current(window, cx)),
+            InputEvent::Cancel => {
+                in_window(&self.workspace, cx, |view, window, cx| view.focus_current(window, cx));
+            }
             InputEvent::Up | InputEvent::Down => {}
         }
     }

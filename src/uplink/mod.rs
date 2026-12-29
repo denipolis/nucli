@@ -47,6 +47,8 @@ use roster::Roster;
 use wire::Key;
 
 const NEARBY: usize = 64;
+const NOT_OPENED: &str = "The tab did not open";
+const NOT_THERE: &str = "This project is not open on that computer any more.";
 
 pub struct UplinkHandle(pub Entity<Uplink>);
 
@@ -168,6 +170,7 @@ pub struct Uplink {
     outboxes: Arc<Mutex<HashMap<Key, Outbox>>>,
     push: Option<Task<()>>,
     opening: Option<Opening>,
+    opens: u64,
     pub split: Option<(String, crate::splits::Direction)>,
     pub files: HashMap<PathBuf, (u64, Option<FileList>)>,
     transfers: transfers::Transfers,
@@ -242,6 +245,7 @@ impl Uplink {
             outboxes: Default::default(),
             push: None,
             opening: None,
+            opens: 0,
             split: None,
             files: HashMap::new(),
             transfers: Default::default(),
@@ -1045,8 +1049,16 @@ impl Uplink {
                 }
             }
             Message::Open { project, launcher, workspace, panel } => {
-                self.host_open(key, &project, &launcher, &workspace, panel, cx)
+                if let Err(reason) = self.host_open(key, &project, &launcher, &workspace, panel, cx)
+                    && let Some(link) = self.links.get(&key)
+                {
+                    link.outbox.send(&Message::NotOpened { reason });
+                }
             }
+            Message::NotOpened { reason } => match self.opening.take_if(|(opener, ..)| *opener == key) {
+                Some((_, into, _)) => crate::actions::alert(&into, NOT_OPENED, reason, cx),
+                None => self.pass_not_opened(key, reason),
+            },
             Message::Opened { tab } => {
                 let own = self.opening.take_if(|(opener, ..)| *opener == key);
                 if own.is_none() {
@@ -1191,20 +1203,19 @@ impl Uplink {
         workspace: &str,
         panel: bool,
         cx: &mut Context<Self>,
-    ) {
-        let Some(device) = self.device(&key) else { return };
-        if !device.controls() {
-            return;
+    ) -> Result<(), String> {
+        if !self.device(&key).is_some_and(|device| device.controls()) {
+            return Err(host::VIEW_ONLY.into());
         }
         let path = PathBuf::from(project);
         let store_entity = store::store(cx);
         let store = store_entity.read(cx);
         let settings = settings::get(cx);
         if let Some((owner, raw)) = place::split(&path) {
-            if project_shared(&path, cx) {
-                self.relay_open(key, owner, raw, launcher, panel);
+            if !project_shared(&path, cx) {
+                return Err(NOT_THERE.into());
             }
-            return;
+            return self.relay_open(key, owner, raw, launcher, panel);
         }
         let Some(workspace) = store
             .workspaces
@@ -1214,23 +1225,24 @@ impl Uplink {
             .find(|item| item.project(&path).is_some_and(|project| project_on(item, project, cx)))
             .map(|item| item.id.clone())
         else {
-            return;
+            return Err(NOT_THERE.into());
         };
+        let name = launcher;
         let launcher = match crate::agents::find(settings.agents.iter(), launcher) {
             _ if panel => Launcher::Terminal,
             Some(profile) => Launcher::Agent(profile.clone()),
             None => match settings.shells.iter().find(|shell| shell.name == launcher) {
                 Some(shell) => Launcher::Shell(shell.clone()),
-                None => return,
+                None => return Err(format!("{name} is not set up on that computer any more.")),
             },
         };
         let opened = store_entity.update(cx, |store, cx| store.open_tab(&workspace, &path, launcher, None, cx));
-        if let Some(tab) = opened {
-            self.push_catalogs(true, cx);
-            if let Some(link) = self.links.get(&key) {
-                link.outbox.send(&Message::Opened { tab });
-            }
+        let Some(tab) = opened else { return Err("The program could not be started on that computer.".into()) };
+        self.push_catalogs(true, cx);
+        if let Some(link) = self.links.get(&key) {
+            link.outbox.send(&Message::Opened { tab });
         }
+        Ok(())
     }
 
     fn receive_catalog(&mut self, key: Key, mut catalog: Catalog, cx: &mut Context<Self>) {
@@ -1508,7 +1520,10 @@ impl Uplink {
         cx: &mut Context<Self>,
     ) {
         let split = self.split.take();
-        let Some(link) = self.links.get(&key) else { return };
+        let device = self.device_name(&key);
+        let Some(link) = self.links.get(&key) else {
+            return crate::actions::alert(into, NOT_OPENED, format!("{device} is offline."), cx);
+        };
         link.outbox.send(&Message::Open {
             project: project.to_string(),
             launcher: launcher.to_string(),
@@ -1516,7 +1531,19 @@ impl Uplink {
             panel,
         });
         self.opening = Some((key, into.to_string(), split));
-        let _ = cx;
+        self.opens += 1;
+        let asked = self.opens;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(relay::OPENS).await;
+            let _ = this.update(cx, |uplink, cx| {
+                if uplink.opens == asked
+                    && let Some((_, into, _)) = uplink.opening.take()
+                {
+                    crate::actions::alert(&into, NOT_OPENED, format!("{device} did not answer."), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle(cx: &mut App) {

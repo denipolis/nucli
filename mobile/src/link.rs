@@ -76,6 +76,7 @@ pub struct Link {
     pub check: Option<(String, String)>,
     pub paired: Option<Key>,
     pub opened: Option<(Key, String)>,
+    pub not_opened: Option<String>,
     opening: Option<Key>,
     pub nearby: Vec<Nearby>,
     _browser: Option<crate::nearby::Browser>,
@@ -127,6 +128,7 @@ pub fn start(name: String, cx: &mut App) -> Entity<Link> {
         check: None,
         paired: None,
         opened: None,
+        not_opened: None,
         opening: None,
         nearby: Vec::new(),
         _browser: browser,
@@ -893,6 +895,11 @@ impl Link {
             Message::Opened { tab } => {
                 if self.opening.take() == Some(key) {
                     self.opened = Some((key, tab));
+                }
+            }
+            Message::NotOpened { reason } => {
+                if self.opening.take_if(|opener| *opener == key).is_some() {
+                    self.not_opened = Some(reason);
                 }
             }
             Message::Network(gossip) => self.hear(conn, key, gossip, cx),

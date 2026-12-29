@@ -10,6 +10,8 @@ use super::protocol::{Action, Message, Reset, Response, TabAction};
 use crate::window::Rename;
 use crate::{actions, changes, file_ops, file_view, git, store};
 
+pub const CLOSED: &str = "Its workspace has no open window on that computer.";
+
 enum Moved {
     Nothing,
     Path(String, Option<String>),
@@ -207,9 +209,12 @@ fn project(root: &Path, action: Action, cx: &mut App) -> Result<(), String> {
             });
             if id != workspace {
                 let root = root.to_path_buf();
-                actions::in_window(&workspace, cx, move |view, window, cx| {
+                let shown = actions::in_window(&workspace, cx, move |view, window, cx| {
                     actions::move_project_to_workspace(view, &root, Some(id), window, cx)
                 });
+                if !shown {
+                    return Err(CLOSED.into());
+                }
             }
         }
         Action::CloseProject => actions::remove_project(&workspace, root, cx),
@@ -283,9 +288,12 @@ pub fn tab(outbox: &Outbox, id: u64, tab: String, action: TabAction, cx: &mut Ap
                 .find(|workspace| workspace.project_of(&tab).is_some())
                 .map(|workspace| workspace.id.clone())
                 .unwrap_or_default();
-            actions::in_window(&workspace, cx, move |view, window, cx| {
+            let shown = actions::in_window(&workspace, cx, move |view, window, cx| {
                 actions::move_tab(view, &tab, Path::new(""), None, window, cx)
             });
+            if !shown {
+                return reply(outbox, id, Err(CLOSED.into()));
+            }
         }
         TabAction::HandOver { computer, ask } => {
             let outbox = outbox.clone();

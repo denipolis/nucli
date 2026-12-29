@@ -1212,11 +1212,12 @@ pub fn in_window(
     workspace: &str,
     cx: &mut App,
     run: impl FnOnce(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static,
-) {
-    let Some(handle) = store::store(cx).read(cx).windows.get(workspace).copied() else { return };
+) -> bool {
+    let Some(handle) = store::store(cx).read(cx).windows.get(workspace).copied() else { return false };
     cx.defer(move |cx| {
         let _ = handle.update(cx, run);
     });
+    true
 }
 
 pub fn alert(workspace: &str, title: &str, detail: String, cx: &mut App) {

@@ -677,6 +677,9 @@ pub enum Message {
     Opened {
         tab: String,
     },
+    NotOpened {
+        reason: String,
+    },
     Stop {
         tab: String,
         reason: Stop,

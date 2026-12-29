@@ -9,7 +9,7 @@ use super::wire::Key;
 use super::{Uplink, place, transfers};
 use crate::store;
 
-const OPENS: Duration = Duration::from_secs(30);
+pub(super) const OPENS: Duration = Duration::from_secs(30);
 
 fn failed(reason: impl Into<String>) -> Response {
     Response::Failed { reason: reason.into() }
@@ -203,19 +203,36 @@ impl Uplink {
         self.passing.push((owner, asker, Instant::now()));
     }
 
-    pub(super) fn pass_opened(&mut self, owner: Key, tab: String, cx: &mut Context<Self>) {
+    fn asker_of(&mut self, owner: Key) -> Option<Key> {
         self.passing.retain(|(.., at)| at.elapsed() < OPENS);
-        let Some(at) = self.passing.iter().position(|(from, ..)| *from == owner) else { return };
-        let (_, asker, _) = self.passing.remove(at);
+        let at = self.passing.iter().position(|(from, ..)| *from == owner)?;
+        Some(self.passing.remove(at).1)
+    }
+
+    pub(super) fn pass_not_opened(&mut self, owner: Key, reason: String) {
+        if let Some(link) = self.asker_of(owner).and_then(|asker| self.links.get(&asker)) {
+            link.outbox.send(&Message::NotOpened { reason });
+        }
+    }
+
+    pub(super) fn pass_opened(&mut self, owner: Key, tab: String, cx: &mut Context<Self>) {
+        let Some(asker) = self.asker_of(owner) else { return };
         self.push_catalogs(true, cx);
         if let Some(link) = self.links.get(&asker) {
             link.outbox.send(&Message::Opened { tab });
         }
     }
 
-    pub(super) fn relay_open(&mut self, asker: Key, owner: Key, project: &str, launcher: &str, panel: bool) {
-        self.expect_opened(owner, asker);
-        let Some(link) = self.links.get(&owner) else { return };
+    pub(super) fn relay_open(
+        &mut self,
+        asker: Key,
+        owner: Key,
+        project: &str,
+        launcher: &str,
+        panel: bool,
+    ) -> Result<(), String> {
+        let device = self.device_name(&owner);
+        let Some(link) = self.links.get(&owner) else { return Err(format!("{device} is offline.")) };
         let workspace = link
             .catalog
             .as_ref()
@@ -223,6 +240,8 @@ impl Uplink {
             .map(|item| item.workspace.clone())
             .unwrap_or_default();
         link.outbox.send(&Message::Open { project: project.into(), launcher: launcher.into(), workspace, panel });
+        self.expect_opened(owner, asker);
+        Ok(())
     }
 
     pub(super) fn tab_owner(&self, tab: &str) -> Option<(Key, String)> {

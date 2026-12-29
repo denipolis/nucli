@@ -1866,6 +1866,7 @@ fn messages_of_others(yard: &Yard) -> Vec<Value> {
                 "hide",
                 "unwatch",
                 "opened",
+                "not_opened",
                 "sending",
                 "sent",
                 "approved",
@@ -1873,7 +1874,7 @@ fn messages_of_others(yard: &Yard) -> Vec<Value> {
                 "later",
             ],
             json!({
-                "id": 1, "size": 1, "tab": tab, "cols": 80, "rows": 24, "used": true, "texts": ["Dig"],
+                "id": 1, "size": 1, "tab": tab, "reason": "Gone", "cols": 80, "rows": 24, "used": true, "texts": ["Dig"],
                 "chat": { "start": 0, "messages": [], "total": 0, "waiting": ["Dig"], "reactions": [] }
             }),
         ));

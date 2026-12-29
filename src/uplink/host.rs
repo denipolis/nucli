@@ -25,8 +25,10 @@ fn failed(reason: impl Into<String>) -> Response {
     Response::Failed { reason: reason.into() }
 }
 
+pub(super) const VIEW_ONLY: &str = "This computer lets this device view only.";
+
 fn view_only() -> Response {
-    failed("This computer lets this device view only.")
+    failed(VIEW_ONLY)
 }
 
 fn set_keep_awake(control: bool, enabled: bool, set: impl FnOnce(bool) -> bool) -> Response {
@@ -657,11 +659,15 @@ impl Uplink {
                         };
                         let conversation = found.id.clone();
                         let workspace = workspace_of(&root, cx);
-                        actions::in_window(&workspace, cx, move |view, window, cx| {
+                        let told = outbox.clone();
+                        let shown = actions::in_window(&workspace, cx, move |view, window, cx| {
                             actions::launch(view, &root, Launcher::Resume(found), window, cx);
-                            reply(&outbox, Response::Done);
-                            cx.defer(move |cx| announce_resumed(&outbox, &conversation, cx));
+                            reply(&told, Response::Done);
+                            cx.defer(move |cx| announce_resumed(&told, &conversation, cx));
                         });
+                        if !shown {
+                            reply(&outbox, failed(super::act::CLOSED));
+                        }
                     });
                 })
                 .detach();

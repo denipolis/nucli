@@ -160,6 +160,9 @@ impl Home {
             if let Some((key, tab)) = opened {
                 home.open(key, tab, window, cx);
             }
+            if let Some(reason) = link.update(cx, |link, _| link.not_opened.take()) {
+                home.say(reason);
+            }
             home.sync_review(window, cx);
             home.follow(cx);
             home.came_back(cx);
