@@ -1099,6 +1099,26 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_puts_others_out_names_them_first() {
+        let ([macbook, _, laptop, server], met, mut home) = home();
+        for name in ["tablet", "phone"] {
+            assert!(home.add(&laptop, member(&signer(), name, Role::Watcher)));
+        }
+        let mut roster = Roster::new(macbook, "macos");
+        (roster.network, roster.met) = (Some(home), met);
+        let text = "phone and tablet go out of the network too, because laptop had added them. You can add them again.";
+        for role in [None, Some(Role::Watcher)] {
+            assert_eq!(roster.takes_along(&laptop.key, role).as_deref(), Some(text));
+        }
+        assert_eq!(roster.takes_along(&laptop.key, Some(Role::Controller)), None);
+        assert_eq!(roster.takes_along(&server.key, Some(Role::Watcher)), None);
+        assert_eq!(roster.takes_along(&server.key, None), None);
+        let before = names(roster.network.as_ref().unwrap()).len();
+        roster.set_role(&laptop.key, Role::Watcher).unwrap();
+        assert_eq!(names(roster.network.as_ref().unwrap()).len(), before - 2);
+    }
+
+    #[test]
     fn everyone_learns_of_a_member_from_anyone() {
         let ([macbook, studio, ..], _, mut first) = home();
         let phone = signer();

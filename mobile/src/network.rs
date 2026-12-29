@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, Context, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nucli_core::icons;
 use nucli_core::theme::Theme;
@@ -198,11 +198,20 @@ impl Home {
             .into_iter()
             .map(|role| {
                 let key = key.clone();
-                action(format!("{} {}", icons::checkbox(current == Some(role)), role.label()), move |home, _, cx| {
+                let label = format!("{} {}", icons::checkbox(current == Some(role)), role.label());
+                let along = link.roster.takes_along(&key, Some(role));
+                let change = move |home: &mut Home, _: &mut Window, cx: &mut Context<Home>| {
                     if let Err(reason) = home.link.update(cx, |link, cx| link.set_role(&key, role, cx)) {
                         home.say(reason);
                     }
-                })
+                };
+                match along {
+                    Some(along) => {
+                        let ask = ask_first(format!("Change the role to {}?", role.label()), along, "Change", change);
+                        action(label, move |home, window, cx| ask(home, window, cx))
+                    }
+                    None => action(label, change),
+                }
             })
             .chain(steps.into_iter().map(Item::Note))
             .chain([Item::Header("It counts for the whole network".into())])

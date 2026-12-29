@@ -602,6 +602,28 @@ impl Roster {
         Ok(turn)
     }
 
+    pub fn takes_along(&self, key: &str, role: Option<Role>) -> Option<String> {
+        let old = self.network.as_ref()?;
+        let mut next = old.clone();
+        match role {
+            Some(role) => drop(next.set_role(&self.signer, key, self.asked(key, role), &self.met)),
+            None => {
+                next.remove(&self.signer, key, &self.met);
+                next.close_off(&self.signer, &self.met);
+            }
+        }
+        let gone = old.members().filter(|member| member.key != key && next.member(&member.key).is_none());
+        let mut gone: Vec<&str> = gone.map(|member| member.name.as_str()).collect();
+        gone.sort_by_key(|name| name.to_lowercase());
+        let (last, others) = gone.split_last()?;
+        let names = if others.is_empty() { last.to_string() } else { format!("{} and {last}", others.join(", ")) };
+        let (goes, them) = if others.is_empty() { ("goes", "it") } else { ("go", "them") };
+        let name = old.member(key).map(|member| member.name.as_str()).unwrap_or_default();
+        Some(format!(
+            "{names} {goes} out of the network too, because {name} had added {them}. You can add {them} again."
+        ))
+    }
+
     fn done(&mut self, old: Network, key: &str) -> Turn {
         let Some(network) = &self.network else { return Turn::default() };
         let news = network.news(&old, &self.signer, Some(key), &self.met);

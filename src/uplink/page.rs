@@ -59,6 +59,7 @@ pub(super) fn qr(text: &str, module: f32, theme: &Theme) -> Option<AnyElement> {
 }
 
 fn remove(key: Key, name: &str, member: bool, workspace: String, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let along = super::uplink(cx).and_then(|uplink| uplink.read(cx).roster.takes_along(&wire::encode_key(&key), None));
     let (title, detail, button) = match member {
         true => (
             format!("Remove {name} from the network?"),
@@ -71,7 +72,8 @@ fn remove(key: Key, name: &str, member: bool, workspace: String, window: &mut Wi
             "Forget",
         ),
     };
-    let answer = window.prompt(PromptLevel::Warning, &title, Some(detail), &[button, "Cancel"], cx);
+    let detail = along.map_or_else(|| detail.to_string(), |along| format!("{detail} {along}"));
+    let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &[button, "Cancel"], cx);
     cx.spawn(async move |_, cx| {
         if answer.await == Ok(0) {
             cx.update(|cx| {
@@ -113,15 +115,28 @@ fn set_role(workspace: &str, key: &str, role: Role, cx: &mut App) {
     }
 }
 
+fn choose_role(view: &WorkspaceView, key: String, role: Role, window: &mut Window, cx: &mut Context<WorkspaceView>) {
+    let workspace = view.workspace.clone();
+    let along = super::uplink(cx).and_then(|uplink| uplink.read(cx).roster.takes_along(&key, Some(role)));
+    let Some(along) = along else { return cx.defer(move |cx| set_role(&workspace, &key, role, cx)) };
+    let title = format!("Change the role to {}?", role.label());
+    let answer = window.prompt(PromptLevel::Warning, &title, Some(&along), &["Change", "Cancel"], cx);
+    cx.spawn(async move |_, cx| {
+        if answer.await == Ok(0) {
+            cx.update(|cx| set_role(&workspace, &key, role, cx));
+        }
+    })
+    .detach();
+}
+
 fn role_menu(key: String, os: String, current: Role) -> impl Fn(&App) -> Vec<menu::Item> + 'static {
     move |cx| {
         let Some(uplink) = super::uplink(cx) else { return Vec::new() };
         let choices = uplink.read(cx).role_choices(&key, &os);
         let item = |&role: &Role| {
             let (key, label) = (key.clone(), format!("{} {}", icons::checkbox(role == current), role.label()));
-            menu::action(label, move |view: &mut WorkspaceView, _, cx| {
-                let (workspace, key) = (view.workspace.clone(), key.clone());
-                cx.defer(move |cx| set_role(&workspace, &key, role, cx));
+            menu::action(label, move |view: &mut WorkspaceView, window, cx| {
+                choose_role(view, key.clone(), role, window, cx)
             })
         };
         let mut items: Vec<menu::Item> = choices.iter().map(item).collect();

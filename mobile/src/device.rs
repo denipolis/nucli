@@ -66,6 +66,9 @@ impl Home {
             ),
         };
         let forgetting = self.forgetting == Some(key);
+        let along = || self.link.read(cx).roster.takes_along(&device.key, None);
+        let along = Some(()).filter(|_| forgetting && member).and_then(|_| along());
+        let about = along.map_or_else(|| about.to_string(), |along| format!("{about} {along}"));
         let header = ui::bar(theme)
             .child(
                 ui::button("back", icons::CHEVRON_LEFT, theme)
