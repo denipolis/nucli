@@ -153,6 +153,12 @@ fn isolate(command: &mut Command) {
     std::os::windows::process::CommandExt::creation_flags(command, NO_WINDOW);
 }
 
+pub(crate) fn unseen(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, NO_WINDOW);
+    command
+}
+
 fn watch(command: &mut Command, mut parent: impl Read + Send + 'static, limit: Duration) -> Option<u64> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     isolate(command);

@@ -126,7 +126,7 @@ pub fn conversations(dir: &Path) -> Vec<Conversation> {
 fn run(arguments: &[&str]) -> Option<String> {
     let executable = crate::agents::executable("agy")?;
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let output = Command::new(executable)
+    let output = crate::heartbeat::unseen(&mut Command::new(executable))
         .args(["--log-file", null])
         .args(arguments)
         .stdin(Stdio::null())

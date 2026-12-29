@@ -592,7 +592,7 @@ fn pi_models(config: &Path, found: &mut Found) {
     let dir = config.to_path_buf();
     let key = dir.display().to_string();
     let listed = crate::usage::fetched(&PI_MODELS, key, Duration::from_secs(3600), move || {
-        let output = Command::new(crate::agents::executable("pi")?)
+        let output = crate::heartbeat::unseen(&mut Command::new(crate::agents::executable("pi")?))
             .args(["--offline", "--list-models"])
             .env("PI_CODING_AGENT_DIR", &dir)
             .stdin(Stdio::null())
