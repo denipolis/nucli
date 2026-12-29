@@ -2,8 +2,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div, px,
+    AnyElement, Context, FontStyle, FontWeight, HighlightStyle, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div, px,
 };
 
 use crate::ideas::{Actor, Entry, Idea};
@@ -154,18 +154,19 @@ pub(crate) fn inline(
     let weak = cx.entity().downgrade();
     let text = SharedString::from(text);
     chat_text::deferred(move |window| {
-        let styled = chat_text::styled(StyledText::new(text.clone()), text, highlights, &ranges, window);
-        InteractiveText::new(SharedString::from(id), styled)
-            .on_click(ranges, move |index, window, cx| {
-                let Some(target) = targets.get(index) else { return };
-                cx.stop_propagation();
-                let _ = weak.update(cx, |view, cx| match target {
-                    Target::Url(url) => cx.open_url(url),
-                    Target::File(path, line) => view.open_path(path, *line, window, cx),
-                    Target::Folder(path) => crate::files::open(view, path, window, cx),
-                });
-            })
-            .into_any_element()
+        let plain = StyledText::new(text.clone());
+        let layout = plain.layout().clone();
+        let styled = chat_text::styled(plain, text, highlights, &ranges, window);
+        chat_text::linked(SharedString::from(id), styled, layout, ranges, move |index, _, window, cx| {
+            let Some(target) = targets.get(index) else { return };
+            cx.stop_propagation();
+            let _ = weak.update(cx, |view, cx| match target {
+                Target::Url(url) => cx.open_url(url),
+                Target::File(path, line) => view.open_path(path, *line, window, cx),
+                Target::Folder(path) => crate::files::open(view, path, window, cx),
+            });
+        })
+        .into_any_element()
     })
 }
 

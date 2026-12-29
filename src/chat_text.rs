@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Entity, FontFeatures, FontWeight, HighlightStyle, Hsla, InteractiveText, IntoElement,
-    ParentElement, RenderOnce, Rgba, SharedString, Styled, StyledText, TextRun, TextStyle, UnderlineStyle, WeakEntity,
-    Window, div, px,
+    ParentElement, Pixels, Point, RenderOnce, Rgba, SharedString, Styled, StyledText, TextLayout, TextRun, TextStyle,
+    UnderlineStyle, WeakEntity, Window, div, px,
 };
 
 pub use crate::acts::{Event, event};
@@ -20,6 +20,7 @@ use crate::theme::Theme;
 pub use nucli_core::markdown::{Block, Inline, block, dedent, image_label, image_tags, marked, marks, quoted};
 use nucli_core::selection::{Key, selected};
 pub use nucli_core::selection::{Runs, Selection, Spot};
+use nucli_core::tap;
 
 pub type Line = (usize, usize);
 
@@ -374,6 +375,17 @@ pub fn styled(
     element.with_runs(runs)
 }
 
+pub fn linked(
+    id: SharedString,
+    text: StyledText,
+    layout: TextLayout,
+    ranges: Vec<Range<usize>>,
+    open: impl Fn(usize, Point<Pixels>, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hand = InteractiveText::new(id.clone(), text).on_click(ranges.clone(), |_, _, _| {});
+    tap::links(SharedString::from(format!("{id}-links")), hand, layout, ranges, open)
+}
+
 fn unjoined(
     base: &TextStyle,
     len: usize,
@@ -662,31 +674,32 @@ fn draw(
     } else {
         let session = paint.session.clone();
         let (ranges, targets): (Vec<Range<usize>>, Vec<Hit>) = targets.into_iter().unzip();
+        let layout = layout.clone();
         deferred(move |window| {
-            InteractiveText::new(id, styled(styled_text, text, highlights, &plain, window))
-                .on_click(ranges, move |index, window, cx| {
-                    let _ = session.update(cx, |session, cx| {
-                        if !session.chat.selection.clicked(window.mouse_position()) {
-                            return;
+            let text = styled(styled_text, text, highlights, &plain, window);
+            linked(id, text, layout, ranges, move |index, at, window, cx| {
+                let _ = session.update(cx, |session, cx| {
+                    if !session.chat.selection.clicked(at) {
+                        return;
+                    }
+                    session.chat.selection.clear();
+                    cx.stop_propagation();
+                    match targets.get(index) {
+                        Some(Hit::Link(Target::Url(url))) => match url.strip_prefix("conversation://") {
+                            Some(id) => session.open_conversation(id, window, cx),
+                            None => cx.open_url(url),
+                        },
+                        Some(Hit::Link(Target::File(path, line))) => {
+                            cx.emit(SessionEvent::OpenPath(path.clone(), *line))
                         }
-                        session.chat.selection.clear();
-                        cx.stop_propagation();
-                        match targets.get(index) {
-                            Some(Hit::Link(Target::Url(url))) => match url.strip_prefix("conversation://") {
-                                Some(id) => session.open_conversation(id, window, cx),
-                                None => cx.open_url(url),
-                            },
-                            Some(Hit::Link(Target::File(path, line))) => {
-                                cx.emit(SessionEvent::OpenPath(path.clone(), *line))
-                            }
-                            Some(Hit::Link(Target::Folder(path))) => cx.emit(SessionEvent::OpenFolder(path.clone())),
-                            Some(Hit::Image(Some(picture))) => session.open_image(picture.image.clone(), cx),
-                            Some(Hit::Tab(tab, _)) => cx.emit(SessionEvent::Watch(tab.clone())),
-                            _ => {}
-                        }
-                    });
-                })
-                .into_any_element()
+                        Some(Hit::Link(Target::Folder(path))) => cx.emit(SessionEvent::OpenFolder(path.clone())),
+                        Some(Hit::Image(Some(picture))) => session.open_image(picture.image.clone(), cx),
+                        Some(Hit::Tab(tab, _)) => cx.emit(SessionEvent::Watch(tab.clone())),
+                        _ => {}
+                    }
+                });
+            })
+            .into_any_element()
         })
     };
     let element = match paint.hover.filter(|_| !spots.is_empty()) {
@@ -970,5 +983,32 @@ mod tests {
         let to = Spot { offset: "fix @ui.rs now".len(), ..Spot::default() };
         assert_eq!(copied(&messages, &links, from, to), "fix @src/ui.rs now");
         assert_eq!(image_tags("a [Image #12] b [Image #] [Image #4"), vec![(2..13, 12)]);
+    }
+
+    struct Report(Rc<std::cell::Cell<usize>>);
+
+    impl gpui::Render for Report {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let (opened, text) = (self.0.clone(), StyledText::new("docs/plan.md"));
+            let layout = text.layout().clone();
+            let open = move |_: usize, _: Point<Pixels>, _: &mut Window, _: &mut App| opened.set(opened.get() + 1);
+            div().size_full().child(linked("report".into(), text, layout, vec![0..12], open))
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_without_a_drawing_between_press_and_release_opens_a_link(cx: &mut gpui::TestAppContext) {
+        let opened = Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Report(opened.clone()));
+        cx.run_until_parked();
+        let position = gpui::point(px(10.0), px(8.0));
+        let button = gpui::MouseButton::Left;
+        cx.update(|window, cx| {
+            let press = gpui::MouseDownEvent { button, position, click_count: 1, ..Default::default() };
+            let release = gpui::MouseUpEvent { button, position, click_count: 1, ..Default::default() };
+            window.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+            window.dispatch_event(gpui::PlatformInput::MouseUp(release), cx);
+        });
+        assert_eq!(opened.get(), 1);
     }
 }
