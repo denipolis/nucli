@@ -1,6 +1,6 @@
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{Hsla, RenderImage, Rgba, SvgSize, size};
@@ -18,6 +18,7 @@ const MOVING: usize = 128 * 1024 * 1024;
 const STACK: usize = 32 * 1024 * 1024;
 const LONGEST: usize = 50000;
 const WIDEST: u32 = 2400;
+const ALONE: u64 = 64 * 1024 * 1024;
 const PATIENCE: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
@@ -264,7 +265,11 @@ fn upright(mut decoder: impl ImageDecoder) -> Result<DynamicImage, String> {
 }
 
 pub fn small(bytes: &[u8], width: u32, height: u32) -> Result<Arc<RenderImage>, String> {
-    let mut image = upright(decoder(bytes)?.1)?;
+    static LARGE: Mutex<()> = Mutex::new(());
+    let decoder = decoder(bytes)?.1;
+    let large = decoder.total_bytes() > ALONE;
+    let _alone = large.then(|| LARGE.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut image = upright(decoder)?;
     if image.width() > width || image.height() > height {
         image = image.thumbnail(width, height);
     }

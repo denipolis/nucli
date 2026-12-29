@@ -10,6 +10,7 @@ use gpui::{App, Global, Image, ImageSource, RenderImage, Window};
 use crate::page::draw;
 
 const BUDGET: usize = 64 * 1024 * 1024;
+const LARGEST: u64 = 100 * 1024 * 1024;
 const REST: Duration = Duration::from_secs(10);
 
 type Key = (u64, u32, u32);
@@ -36,6 +37,7 @@ pub fn file(path: &Path, width: f32, height: f32) -> ImageSource {
         if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("svg")) {
             return draw::picture(&path).ok().map(|drawing| drawing.image);
         }
+        std::fs::metadata(&path).ok().filter(|meta| meta.is_file() && meta.len() <= LARGEST)?;
         draw::small(&std::fs::read(&path).ok()?, width, height).ok()
     })
 }
