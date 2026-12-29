@@ -275,7 +275,12 @@ impl Render for ImageView {
                     )
                     .map(|this| match loaded {
                         Err(()) => this.p(px(12.0)).text_color(theme.faint).child("could not display image"),
-                        Ok(_) => this.child(paint),
+                        Ok(None) => this.flex().items_center().justify_center().child(ui::loading(
+                            "image-loading",
+                            "Loading",
+                            &theme,
+                        )),
+                        Ok(Some(_)) => this.child(paint),
                     }),
             )
             .child(

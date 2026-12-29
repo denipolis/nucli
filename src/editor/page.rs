@@ -101,9 +101,9 @@ impl Source for FromFile {
                 Ok(source) => source,
                 Err(reason) => return Task::ready(Err(reason)),
             };
-            let fetched = crate::uplink::files::download_media(*key, Path::new(&root), &path, PICTURE, cx);
+            let fetched = crate::uplink::files::fetch(*key, Path::new(&root), &path, PICTURE, cx);
             return cx.background_executor().spawn(async move {
-                let file = fetched.await.ok_or("not found")?;
+                let file = fetched.await?;
                 let drawing = nucli_core::page::picture(&file);
                 let _ = std::fs::remove_file(&file);
                 let _ = file.parent().map(std::fs::remove_dir);

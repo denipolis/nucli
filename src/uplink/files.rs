@@ -81,17 +81,6 @@ fn name_of(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
-pub fn download_media(
-    key: Key,
-    project: &std::path::Path,
-    path: &str,
-    limit: u64,
-    cx: &mut App,
-) -> Task<Option<PathBuf>> {
-    let fetched = fetch(key, project, path, limit, cx);
-    cx.background_executor().spawn(async move { fetched.await.ok() })
-}
-
 pub fn fetch(key: Key, project: &Path, path: &str, limit: u64, cx: &mut App) -> Task<Result<PathBuf, String>> {
     let Some(uplink) = super::uplink(cx) else { return Task::ready(Err("Uplink is off.".into())) };
     let name = std::path::Path::new(path).file_name().unwrap_or_default();

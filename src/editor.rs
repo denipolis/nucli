@@ -545,6 +545,7 @@ pub struct Editor {
     pub viewer: Entity<ImageView>,
     pub video: Option<Entity<VideoView>>,
     fetching: bool,
+    near: bool,
     pub content: Content,
     pub rows: Vec<Row>,
     tokens: Vec<Vec<(Range<usize>, Token)>>,
@@ -627,6 +628,7 @@ impl Editor {
             viewer,
             video: None,
             fetching: false,
+            near: false,
             content: Content::Loading,
             rows: Vec::new(),
             tokens: Vec::new(),
@@ -1251,18 +1253,18 @@ impl Editor {
         self.fetching = true;
         let name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
         let progress = crate::store::begin_progress(format!("downloading {name}"), cx);
-        let fetched = crate::uplink::files::download_media(key, &root, &path, u64::MAX, cx);
+        let fetched = crate::uplink::files::fetch(key, &root, &path, u64::MAX, cx);
         cx.spawn(async move |this, cx| {
             let file = fetched.await;
             cx.update(|cx| crate::store::finish_progress(progress, cx));
             let _ = this.update(cx, |editor, cx| {
                 editor.fetching = false;
                 match file {
-                    Some(file) => {
+                    Ok(file) => {
                         editor.full = file;
                         editor.open_video(cx);
                     }
-                    None => editor.content = Content::Refused("could not load the video".into()),
+                    Err(reason) => editor.content = Content::Refused(reason),
                 }
                 cx.notify();
             });
@@ -1289,7 +1291,7 @@ impl Editor {
     }
 
     fn downloaded(&self) -> bool {
-        self.full.starts_with(crate::paths::cache_dir().join("remote"))
+        self.near || self.full.starts_with(crate::paths::cache_dir().join("remote"))
     }
 
     pub fn media_here(&self) -> bool {
@@ -1297,20 +1299,34 @@ impl Editor {
     }
 
     fn fetch_image(&mut self, cx: &mut Context<Self>) {
-        let Ok((Backend::Remote { key, root }, path)) = source(&self.backend, &self.path, cx) else {
-            return;
-        };
-        if self.downloaded() {
+        if self.downloaded() || self.fetching {
             return;
         }
-        let fetched = crate::uplink::files::download_media(key, &root, &path, u64::MAX, cx);
-        cx.spawn(async move |this, cx| {
-            if let Some(file) = fetched.await {
-                let _ = this.update(cx, |editor, cx| {
-                    editor.full = file;
-                    cx.notify();
-                });
+        let (key, root, path) = match source(&self.backend, &self.path, cx) {
+            Ok((Backend::Remote { key, root }, path)) => (key, root, path),
+            Ok(_) => return,
+            Err(reason) => {
+                self.content = Content::Refused(reason);
+                return cx.notify();
             }
+        };
+        self.fetching = true;
+        let kept = crate::kept::shown(&root.join(&path).to_string_lossy(), cx);
+        let near = kept.is_some();
+        let fetched = match kept {
+            Some(file) => cx.spawn(async move |_, cx| crate::kept::bring(file, Some(key), cx).await),
+            None => crate::uplink::files::fetch(key, &root, &path, u64::MAX, cx),
+        };
+        cx.spawn(async move |this, cx| {
+            let file = fetched.await;
+            let _ = this.update(cx, |editor, cx| {
+                editor.fetching = false;
+                match file {
+                    Ok(file) => (editor.full, editor.near) = (file, near),
+                    Err(reason) => editor.content = Content::Refused(reason),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }

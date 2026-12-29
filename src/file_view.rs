@@ -1590,7 +1590,7 @@ pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElem
     let video = editor.read(cx).video.clone();
     let local = !editor.read(cx).backend.is_remote();
     match content {
-        Content::Image => {
+        Content::Image if editor.read(cx).media_here() => {
             let viewer = editor.read(cx).viewer.clone();
             viewer.update(cx, |viewer, _| viewer.show(&full));
             viewer.into_any_element()
@@ -1634,7 +1634,7 @@ pub fn body(editor: &Entity<Editor>, cx: &mut Context<WorkspaceView>) -> AnyElem
             .text_color(theme.faint)
             .child(reason)
             .into_any_element(),
-        Content::Loading | Content::Video => div()
+        Content::Loading | Content::Video | Content::Image => div()
             .size_full()
             .flex()
             .items_center()

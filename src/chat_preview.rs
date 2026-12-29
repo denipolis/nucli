@@ -210,9 +210,9 @@ fn remote_picture(key: Key, path: &Path, cx: &mut App) -> Task<Result<Picture, S
         Ok(source) => source,
         Err(reason) => return Task::ready(Err(reason)),
     };
-    let fetched = files::download_media(key, Path::new(&project), &relative, IMAGE_LIMIT, cx);
+    let fetched = files::fetch(key, Path::new(&project), &relative, IMAGE_LIMIT, cx);
     cx.background_executor().spawn(async move {
-        let file = fetched.await.ok_or("could not load the image")?;
+        let file = fetched.await?;
         let picture = crate::messages::picture_file(&file);
         let _ = std::fs::remove_file(&file);
         let _ = file.parent().map(std::fs::remove_dir);
@@ -414,7 +414,15 @@ impl Render for ImagePreview {
                 img(picture.image.clone()).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain).into_any_element()
             }
             Some(Err(reason)) => div().text_color(theme.faint).child(reason.clone()).into_any_element(),
-            None => div().w(px(IMAGE_WIDTH)).h(px(IMAGE_HEIGHT)).into_any_element(),
+            None => div()
+                .w(px(IMAGE_WIDTH))
+                .h(px(IMAGE_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.accent)
+                .child(crate::spinner::loading("Loading"))
+                .into_any_element(),
         };
         let size = self
             .picture
