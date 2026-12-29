@@ -612,8 +612,8 @@ impl SearchPanel {
         let (glyph, color) = icons::file(&name);
         let chevron = if self.collapsed.contains(&hits.path) { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
         let group = SharedString::from(format!("search-file-{index}"));
-        let dragged = DraggedPath { path: self.root.join(&hits.path), title: name.clone(), folder: false };
-        let (full, relative) = (self.root.join(&hits.path), hits.path.clone());
+        let (full, relative) = (crate::uplink::place::under(&self.root, &hits.path), hits.path.clone());
+        let dragged = DraggedPath { path: full.clone(), title: name.clone(), folder: false };
         let replace_targets = targets(std::slice::from_ref(hits));
         div()
             .id(("search-row", index))

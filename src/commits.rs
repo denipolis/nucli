@@ -365,7 +365,7 @@ pub(crate) fn commit_file_menu(
     }
     items.push(Item::Separator);
     if panel.read(cx).backend.is_remote() {
-        items.push(menu::copy("Copy Path", crate::paths::text(&root.join(&change.path))));
+        items.push(menu::copy("Copy Path", crate::paths::text(&crate::uplink::place::under(root, &change.path))));
         items.push(menu::copy("Copy Relative Path", change.path.clone()));
     } else {
         items.extend(crate::file_view::file_menu(view, &root.join(&change.path), &change.path, cx));

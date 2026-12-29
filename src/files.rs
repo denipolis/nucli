@@ -399,7 +399,7 @@ impl Render for FilesPanel {
                         let (click, menu_row) = (row.clone(), row.clone());
                         let folder = if row.is_dir { row.path.clone() } else { parent(&row.path) };
                         let (drop_folder, external_folder) = (folder.clone(), folder);
-                        let path = panel.root.join(&row.path);
+                        let path = crate::uplink::place::under(&panel.root, &row.path);
                         let dragged = DraggedPath { path, title: row.name.clone(), folder: row.is_dir };
                         let selection = theme.selection;
                         let target = row.is_dir;

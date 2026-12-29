@@ -351,7 +351,7 @@ impl ChangesPanel {
             });
         };
         let hover_group = group.clone();
-        let path = self.root.join(&change.path);
+        let path = crate::uplink::place::under(&self.root, &change.path);
         let dragged = crate::file_ops::DraggedPath { path, title: name.clone(), folder: false };
         div()
             .id(SharedString::from(format!("change-row-{id}")))
@@ -432,7 +432,7 @@ pub(crate) fn change_menu(
     cx: &gpui::App,
 ) -> Vec<crate::menu::Item> {
     use crate::menu::{self, Item};
-    let full = root.join(&change.path);
+    let full = crate::uplink::place::under(root, &change.path);
     let deleted = change.status == 'D';
     let mut items = Vec::new();
     if !(deleted && !change.staged) {

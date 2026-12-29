@@ -13,6 +13,13 @@ pub fn split(path: &Path) -> Option<(Key, &str)> {
     Some((wire::decode_key(key)?, raw))
 }
 
+pub fn under(root: &Path, relative: &str) -> PathBuf {
+    match split(root) {
+        Some((key, raw)) => path(&key, &format!("{}/{relative}", raw.trim_end_matches(['/', '\\']))),
+        None => root.join(relative),
+    }
+}
+
 pub fn is_away(path: &Path) -> bool {
     split(path).is_some()
 }
@@ -88,6 +95,12 @@ mod tests {
         assert_eq!(name(&path(&tower, "C:\\work\\shop")), "shop");
         assert_eq!(plain(&path(&tower, "C:\\work\\shop/src/till.rs")), "C:\\work\\shop\\src\\till.rs");
         let relayed = path(&tower, &web.to_string_lossy());
+        for file in ["/home/mira/key", "C:\\key", "src/key"] {
+            assert_eq!(owner(&under(&web, file)), Some(studio), "{file}");
+            assert_eq!(owner(&under(&relayed, file)), Some(studio), "{file}");
+        }
+        assert_eq!(plain(&under(&web, "src/key")), "/work/web/src/key");
+        assert_eq!(under(Path::new("/work"), "src/key"), Path::new("/work").join("src/key"));
         assert_eq!(split(&relayed), Some((tower, web.to_str().unwrap())));
         assert_eq!(plain(&relayed), "/work/web");
         assert_eq!((owner(&relayed), owner(&web), owner(Path::new("/work"))), (Some(studio), Some(studio), None));
