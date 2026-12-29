@@ -152,7 +152,8 @@ pub fn upload(key: Key, project: &str, folder: &str, files: Vec<PathBuf>, worksp
 pub fn attach(session: Entity<Session>, files: Vec<PathBuf>, cx: &mut App) {
     let delivered = deliver(session.clone(), files, cx);
     cx.spawn(async move |cx| {
-        let paths: Vec<String> = delivered.await.into_iter().flatten().collect();
+        let typed = |text: String| nucli_core::quoted::typed(&nucli_core::quoted::unquote(&text));
+        let paths: Vec<String> = delivered.await.into_iter().flatten().map(typed).collect();
         if !paths.is_empty() {
             session.update(cx, |session, cx| session.paste_text(&format!("{} ", paths.join(" ")), cx));
         }

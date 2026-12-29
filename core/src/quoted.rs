@@ -5,6 +5,11 @@ pub fn unquote(word: &str) -> String {
     }
 }
 
+pub fn typed(path: &str) -> String {
+    let windows = matches!(path.as_bytes(), [_, b':', b'/' | b'\\', ..] | [b'\\', b'\\', ..]);
+    if windows { format!("\"{path}\"") } else { format!("'{}'", path.replace('\'', "'\\''")) }
+}
+
 pub fn end(text: &str) -> Option<usize> {
     let mut at = text.strip_prefix('\'').map(|_| 1)?;
     loop {
@@ -25,6 +30,14 @@ pub fn path(text: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn types_a_path_the_way_its_shell_reads_it() {
+        assert_eq!(typed("C:\\it's here\\a.png"), "\"C:\\it's here\\a.png\"");
+        assert_eq!(typed("\\\\shed\\a.png"), "\"\\\\shed\\a.png\"");
+        assert_eq!(typed("/tmp/it's/a.png"), "'/tmp/it'\\''s/a.png'");
+        assert_eq!(unquote(&typed("/tmp/it's/a.png")), "/tmp/it's/a.png");
+    }
 
     #[test]
     fn finds_a_quoted_path_with_spaces() {

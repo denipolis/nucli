@@ -320,7 +320,7 @@ impl Talk {
         let owner = self.scene.owner();
         let kept = crate::kept::root();
         let mut text = text.to_string();
-        let quoted = text.split('\'').skip(1).step_by(2);
+        let quoted = ['\'', '"'].into_iter().flat_map(|mark| text.split(mark).skip(1).step_by(2));
         let words: Vec<String> = quoted
             .chain(text.split([' ', '\n']))
             .filter(|word| Path::new(word).is_absolute())
@@ -937,9 +937,10 @@ fn a_project_file_reaches_an_agent_on_another_computer(cx: &mut TestAppContext) 
             got.into_iter().map(|word| talk.told(&word)).collect::<Vec<_>>()
         };
         let file = talk.scene.home().folder.join("seeds.txt");
+        let word = if cfg!(windows) { "heard \"<sent seeds.txt 8>\" " } else { "heard '<sent seeds.txt 8>' " };
         std::fs::write(&file, "Tulips.\n").unwrap();
         talk.here(|session, _, cx| session.type_project_file(&file, cx));
-        assert_eq!(heard("a file from here"), ["heard '<sent seeds.txt 8>' "], "{place:?}");
+        assert_eq!(heard("a file from here"), [word], "{place:?}");
         let there = crate::uplink::place::path(&talk.scene.home().key, &file.to_string_lossy());
         talk.owned(|session, cx| session.type_project_file(&there, cx));
         if place != Place::Away {
@@ -947,6 +948,6 @@ fn a_project_file_reaches_an_agent_on_another_computer(cx: &mut TestAppContext) 
             assert_eq!(told.0, "seeds.txt was not attached", "{place:?}");
             continue;
         }
-        assert_eq!(heard("a file fetched there"), ["heard '<sent seeds.txt 8>' "], "{place:?}");
+        assert_eq!(heard("a file fetched there"), [word], "{place:?}");
     }
 }

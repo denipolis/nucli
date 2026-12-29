@@ -728,7 +728,7 @@ impl Session {
                 session.type_paths(&[file], cx)
             });
         }
-        self.paste_text(&format!("{} ", crate::agents::quote(&crate::paths::text(path))), cx);
+        self.paste_text(&format!("{} ", nucli_core::quoted::typed(&crate::paths::text(path))), cx);
     }
 
     fn type_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
@@ -739,7 +739,7 @@ impl Session {
         }
         let text: Vec<String> = paths
             .iter()
-            .map(|path| crate::agents::quote(&crate::kept::lasting(path.clone()).to_string_lossy()))
+            .map(|path| nucli_core::quoted::typed(&crate::kept::lasting(path.clone()).to_string_lossy()))
             .collect();
         if !text.is_empty() {
             self.paste_text(&format!("{} ", text.join(" ")), cx);
