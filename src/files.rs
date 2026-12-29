@@ -324,7 +324,13 @@ impl FilesPanel {
     }
 }
 
-fn file_menu(view: &WorkspaceView, root: &Path, path: &str, is_dir: bool, cx: &App) -> Vec<crate::menu::Item> {
+pub(crate) fn file_menu(
+    view: &WorkspaceView,
+    root: &Path,
+    path: &str,
+    is_dir: bool,
+    cx: &App,
+) -> Vec<crate::menu::Item> {
     if crate::uplink::remote_actions::is_away(view, root, cx) {
         crate::uplink::remote_actions::file_menu(view, root, path, is_dir, cx)
     } else {

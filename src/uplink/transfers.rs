@@ -245,6 +245,11 @@ impl Uplink {
         let _ = own.answer.send(response);
     }
 
+    #[cfg(all(test, unix))]
+    pub(super) fn is_waiting(&self) -> bool {
+        !self.transfers.own.is_empty()
+    }
+
     pub(super) fn drop_transfers(&mut self, key: Key) {
         self.transfers.drop_peer(key);
     }

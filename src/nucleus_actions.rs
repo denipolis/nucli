@@ -55,7 +55,7 @@ pub fn started_id(reply: &str) -> Option<&str> {
     reply.strip_prefix("Started ")?.split_whitespace().next()
 }
 
-fn run(workspace: &str, deed: Deed, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+pub(crate) fn run(workspace: &str, deed: Deed, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let done = match crate::uplink::remote_actions::host(workspace, cx) {
         Some(_) => crate::uplink::remote_actions::board(workspace, deed, cx),
         None => perform(workspace, deed, cx),

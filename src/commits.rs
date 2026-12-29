@@ -267,7 +267,7 @@ fn named(panel: &Entity<CommitsPanel>, label: &'static str, title: &'static str,
     })
 }
 
-fn commit_menu(panel: &Entity<CommitsPanel>, commit: &Commit, control: bool) -> Vec<Item> {
+pub(crate) fn commit_menu(panel: &Entity<CommitsPanel>, commit: &Commit, control: bool) -> Vec<Item> {
     let hash = commit.hash.as_str();
     let copies = vec![
         menu::copy("Copy Hash", hash),
@@ -336,7 +336,7 @@ fn commit_menu(panel: &Entity<CommitsPanel>, commit: &Commit, control: bool) -> 
     items
 }
 
-fn commit_file_menu(
+pub(crate) fn commit_file_menu(
     panel: &Entity<CommitsPanel>,
     root: &Path,
     hash: &str,

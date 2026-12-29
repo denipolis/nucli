@@ -2,6 +2,8 @@ pub mod find;
 pub use nucli_core::terminal::keys;
 pub mod links;
 pub mod snapshot;
+#[cfg(all(test, unix))]
+pub mod still;
 pub mod view;
 mod viewport;
 
@@ -63,6 +65,17 @@ impl Dimensions for GridSize {
     fn columns(&self) -> usize {
         self.cols
     }
+}
+
+#[cfg(all(test, unix))]
+fn pty_system(launch: &Launch) -> Box<dyn portable_pty::PtySystem + Send> {
+    let still = launch.args.iter().chain([&launch.program]).any(|word| word.contains(still::PROGRAM));
+    if still { Box::new(still::System) } else { native_pty_system() }
+}
+
+#[cfg(not(all(test, unix)))]
+fn pty_system(_: &Launch) -> Box<dyn portable_pty::PtySystem + Send> {
+    native_pty_system()
 }
 
 impl GridSize {
@@ -257,7 +270,7 @@ impl Terminal {
         size: GridSize,
         cursor: CursorStyle,
     ) -> anyhow::Result<(Terminal, UnboundedReceiver<Event>)> {
-        let pair = native_pty_system().openpty(size.pty())?;
+        let pair = pty_system(&launch).openpty(size.pty())?;
         let mut command = CommandBuilder::new(&launch.program);
         command.args(&launch.args);
         if launch.clear_env {

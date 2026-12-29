@@ -625,7 +625,10 @@ pub struct Store {
 
 impl Store {
     pub fn load() -> Store {
-        let mut state = StateFile::read().unwrap_or_default();
+        Store::from_file(StateFile::read().unwrap_or_default())
+    }
+
+    pub(crate) fn from_file(mut state: StateFile) -> Store {
         state.ui.docks.normalize();
         let mut workspaces: Vec<Workspace> = state.workspaces.into_iter().map(Workspace::from_file).collect();
         if workspaces.is_empty() {

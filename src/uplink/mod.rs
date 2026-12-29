@@ -19,6 +19,8 @@ pub mod remote_actions;
 pub mod sharing;
 pub mod sidebar;
 mod transfers;
+#[cfg(all(test, unix))]
+mod twins;
 
 pub(crate) use host::landing;
 pub use nucli_core::uplink::place::MIRROR;
@@ -188,6 +190,10 @@ pub fn init(cx: &mut App) {
     cx.background_executor().spawn(async { crate::handover::clean() }).detach();
     let path = crate::paths::data_dir().join("uplink.json");
     let (identity, roster) = devices::load(&path, std::env::consts::OS);
+    start(identity, roster, path, cx);
+}
+
+fn start(identity: wire::Identity, roster: Roster, path: PathBuf, cx: &mut App) -> Entity<Uplink> {
     let (events, mut received) = futures::channel::mpsc::unbounded();
     let shared = Shared::new(identity, Hello::default(), events);
     let entity = cx.new(|_| Uplink::new(shared, roster, path));
@@ -219,6 +225,7 @@ pub fn init(cx: &mut App) {
     })
     .detach();
     entity.update(cx, |uplink, cx| uplink.apply(cx));
+    entity
 }
 
 impl Uplink {
@@ -358,7 +365,7 @@ impl Uplink {
                 self.disconnect(&key, cx);
             }
         }
-        if self.discovery.is_none() {
+        if self.discovery.is_none() && !cfg!(test) {
             self.discovery = Discovery::start(&self.shared);
         }
         self.announce();

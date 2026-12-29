@@ -56,9 +56,17 @@ pub(crate) fn move_path(from: &Path, to: &Path) -> io::Result<()> {
     match std::fs::rename(from, to) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
             copy_all(from, to)?;
-            trash::delete(from).map_err(io::Error::other)
+            to_trash(from)
         }
         result => result,
+    }
+}
+
+pub(crate) fn to_trash(path: &Path) -> io::Result<()> {
+    match cfg!(test) {
+        true if path.is_dir() => std::fs::remove_dir_all(path),
+        true => std::fs::remove_file(path),
+        false => trash::delete(path).map_err(io::Error::other),
     }
 }
 
@@ -156,7 +164,7 @@ fn delete(root: &Path, relative: String, window: &mut Window, cx: &mut Context<W
         let _ = this.update_in(cx, |_, window, cx| {
             let path = root.join(&relative);
             run(
-                move || trash::delete(&path).map_err(io::Error::other),
+                move || to_trash(&path),
                 move |(), view, window, cx| file_view::path_moved(view, &root, &relative, None, window, cx),
                 window,
                 cx,

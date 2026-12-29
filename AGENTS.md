@@ -35,7 +35,7 @@ Whoever works on a feature also makes it work fully over the network, in the sam
 5. **`nucli` for a tab on another computer**, when the feature adds or changes a command.
 6. **Offline and older**: a computer that is off, comes back or runs an older Nucli gives a clear reason. Nothing is lost silently, and nothing waits forever.
 
-The computer that owns the files or the tab checks every right itself: shared, role, path. A message a peer may not know gets a new number of `protocol::PROTOCOL` and an answer for older peers. `src/uplink/paired.rs` holds the tests with a second computer: add one for each new request. When a part cannot work over the network, say so in the interface and in `docs/SPEC.md`, with the reason.
+The computer that owns the files or the tab checks every right itself: shared, role, path. A message a peer may not know gets a new number of `protocol::PROTOCOL` and an answer for older peers. `src/uplink/paired.rs` holds the tests with a second computer: add one for each new request. `src/uplink/twins.rs` runs every command, menu row, question about a project, Board action and `nucli` command here and on other computers and compares what they do: a new one is taken in by itself or fails until it has a sample, and one that has to differ goes into its list `KNOWN` with the reason. When a part cannot work over the network, say so in the interface and in `docs/SPEC.md`, with the reason.
 
 ## Look
 

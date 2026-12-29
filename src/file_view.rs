@@ -1153,7 +1153,7 @@ pub fn file_menu(view: &WorkspaceView, full: &Path, relative: &str, cx: &App) ->
     items
 }
 
-fn editor_menu(view: &WorkspaceView, editor: &Entity<Editor>, cx: &App) -> Vec<Item> {
+pub(crate) fn editor_menu(view: &WorkspaceView, editor: &Entity<Editor>, cx: &App) -> Vec<Item> {
     let data = editor.read(cx);
     let formatted = data.is_formatted();
     let editable = data.is_editable() && !formatted;
@@ -1200,7 +1200,7 @@ fn editor_menu(view: &WorkspaceView, editor: &Entity<Editor>, cx: &App) -> Vec<I
     items
 }
 
-fn tab_menu(view: &WorkspaceView, project: &Path, files: &[String], index: usize, cx: &App) -> Vec<Item> {
+pub(crate) fn tab_menu(view: &WorkspaceView, project: &Path, files: &[String], index: usize, cx: &App) -> Vec<Item> {
     let file = files[index].clone();
     let path = spec_parts(&file).0.to_string();
     let full = if Path::new(&path).is_absolute() { PathBuf::from(&path) } else { project.join(&path) };

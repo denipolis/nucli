@@ -366,6 +366,9 @@ impl ShellProfile {
 }
 
 pub fn login_shell() -> String {
+    if cfg!(all(test, unix)) {
+        return "/bin/sh".into();
+    }
     std::env::var("SHELL")
         .ok()
         .filter(|shell| Path::new(shell).is_file())

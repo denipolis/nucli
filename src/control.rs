@@ -22,7 +22,7 @@ use crate::terminal::keys;
 use crate::worktree::Made;
 use crate::{paths, settings};
 
-mod computers;
+pub(crate) mod computers;
 mod ideas;
 
 pub use computers::{

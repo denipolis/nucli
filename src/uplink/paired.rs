@@ -1610,7 +1610,11 @@ fn own_agent(pair: &Pair, id: &str, cx: &mut TestAppContext) {
 }
 
 fn tags(name: &str) -> Vec<String> {
-    let sources = [include_str!("../../core/src/uplink/protocol.rs"), include_str!("../../core/src/ideas.rs")];
+    let sources = [
+        include_str!("../../core/src/uplink/protocol.rs"),
+        include_str!("../../core/src/ideas.rs"),
+        include_str!("../backend.rs"),
+    ];
     let start = format!("pub enum {name} {{");
     let body = sources.iter().flat_map(|source| source.lines()).skip_while(|line| *line != start).skip(1);
     let variants = body.take_while(|line| *line != "}").filter_map(|line| line.strip_prefix("    "));
@@ -1627,7 +1631,7 @@ fn tags(name: &str) -> Vec<String> {
     tags
 }
 
-fn every(name: &str, tag: &str, samples: &[Value]) {
+pub(super) fn every(name: &str, tag: &str, samples: &[Value]) {
     for wanted in tags(name) {
         assert!(samples.iter().any(|sample| sample[tag] == wanted), "{name}: no sample of {wanted}");
     }

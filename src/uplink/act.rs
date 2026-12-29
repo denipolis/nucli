@@ -97,7 +97,7 @@ fn files(root: &Path, source: Option<PathBuf>, action: Action) -> Result<Moved, 
             Ok(Moved::Nothing)
         }
         Action::Delete { path } => {
-            trash::delete(existing(root, &path)?).map_err(|error| error.to_string())?;
+            file_ops::to_trash(&existing(root, &path)?).map_err(error)?;
             Ok(Moved::Path(path, None))
         }
         Action::Write { path, text } => {

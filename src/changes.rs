@@ -425,7 +425,7 @@ fn open_change_diff(
     crate::file_view::open_changes(view, root, path, window, cx);
 }
 
-fn change_menu(
+pub(crate) fn change_menu(
     view: &WorkspaceView,
     panel: Entity<ChangesPanel>,
     root: &Path,
@@ -468,7 +468,7 @@ fn change_menu(
 pub(crate) fn discard(root: &Path, changes: &[Change]) -> Result<(), String> {
     let (new, tracked): (Vec<&Change>, Vec<&Change>) = changes.iter().partition(|change| change.status == 'U');
     for change in new {
-        trash::delete(root.join(&change.path)).map_err(|error| error.to_string())?;
+        crate::file_ops::to_trash(&root.join(&change.path)).map_err(|error| error.to_string())?;
     }
     let paths: Vec<String> = tracked.iter().map(|change| change.path.clone()).collect();
     if paths.is_empty() { Ok(()) } else { git::discard(root, &paths) }
