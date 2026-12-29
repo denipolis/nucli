@@ -2149,7 +2149,7 @@ fn commits_of_another_computer_are_read_again_only_after_a_git_change_in_sight(c
 
 #[gpui::test]
 fn the_switch_of_a_project_counts_for_an_agent_outside_of_it(cx: &mut TestAppContext) {
-    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);
     let rake = shed(cx, &pair);
     let beds = super::place::path(&pair.key, "/work/beds");
@@ -2177,7 +2177,7 @@ fn the_switch_of_a_project_counts_for_an_agent_outside_of_it(cx: &mut TestAppCon
 
 #[gpui::test]
 fn an_agent_of_another_computer_links_a_child_and_changes_nothing_else(cx: &mut TestAppContext) {
-    let mut pair = Pair::new(Refuses::Nothing, cx);
+    let pair = Pair::new(Refuses::Nothing, cx);
     let home = pair.home(cx);
     let rake = shed(cx, &pair);
     pair.learns(
